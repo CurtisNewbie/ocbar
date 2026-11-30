@@ -99,6 +99,23 @@ do {
     check("hiding the only form counts nothing", result.count == 0, "got \(result.count)")
 }
 
+// MARK: - Prompt cache
+
+// The ratio is one assistant turn's read over input+read.
+do {
+    check("no prompt tokens has no cache ratio", promptCacheFraction(input: 0, cacheRead: 0) == nil)
+    check("all prompt tokens cached is 100%", promptCacheFraction(input: 0, cacheRead: 100) == 1)
+    check("no cached tokens is 0%", promptCacheFraction(input: 100, cacheRead: 0) == 0)
+    if let ratio = promptCacheFraction(input: 250, cacheRead: 750) {
+        check("ratio is cache read over input plus read", abs(ratio - 0.75) < 1e-9, "got \(ratio)")
+    } else {
+        check("ratio is cache read over input plus read", false, "got nil")
+    }
+    check("label has one decimal", promptCacheLabel(0.925) == "Cache 92.5%", "got \(promptCacheLabel(0.925))")
+    check("label keeps a trailing zero", promptCacheLabel(0.92) == "Cache 92.0%", "got \(promptCacheLabel(0.92))")
+    check("label clamps above 100%", promptCacheLabel(1.5) == "Cache 100.0%", "got \(promptCacheLabel(1.5))")
+}
+
 // MARK: - Reminders
 
 // Every dismissal and transition names the session it is about. Two sessions in one folder are two

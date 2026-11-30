@@ -154,6 +154,23 @@ func compactTokens(_ value: Int) -> String {
     return "\(value)"
 }
 
+// MARK: - Prompt cache
+
+/// One completed assistant turn's prompt-cache hit ratio:
+/// `cache.read / (input + cache.read)`. Nil when that turn has no prompt
+/// tokens. Cache writes count as misses (they are not in the numerator).
+func promptCacheFraction(input: Int, cacheRead: Int) -> Double? {
+    let total = input + cacheRead
+    guard total > 0 else { return nil }
+    return min(1, max(0, Double(cacheRead) / Double(total)))
+}
+
+/// `Cache 92.0%` — one decimal, `.` as the separator (`String(format:)` takes no
+/// locale), and `%` always. The pill's CPU readout follows the same format rule.
+func promptCacheLabel(_ fraction: Double) -> String {
+    String(format: "Cache %.1f%%", min(1, max(0, fraction)) * 100)
+}
+
 // MARK: - Pending question forms
 
 /// The last answer row of a field that allows free text, and the reason a field is
@@ -455,6 +472,11 @@ struct SessionInfo: Equatable {
     var updatedAt: TimeInterval = 0
     /// Context-window usage, present only when the feature is enabled and known.
     var context: SessionContext? = nil
+    /// Prompt-cache hit ratio of the session's most recent completed assistant
+    /// turn (0...1), filled by the monitor beside `context` from the same
+    /// message sample. Nil when that turn is unknown. The island's third line
+    /// appends it; the dropdown does not read it.
+    var cacheFraction: Double? = nil
     /// How many of this root's descendants are running right now — the sessions
     /// the `task` tool spawned (and anything those spawned in turn). Zero when
     /// nothing but the root itself is working.

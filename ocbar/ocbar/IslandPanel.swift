@@ -80,14 +80,19 @@ private func rowIdentityKey(folder: String, title: String?) -> String {
     "\(folder)\u{1}\(title ?? "\u{0}")"
 }
 
-/// The island's rendering of one session's context usage. Built by the host
-/// from the shared `ContextUsagePresentation`, so the dialect (thresholds,
-/// display mode, placeholder wording) matches the menubar exactly; the island
-/// only decides how to paint it on its dark card.
+/// The island's rendering of one session's third line. Its context portion is
+/// built by the host from the shared `ContextUsagePresentation`, so the dialect
+/// (thresholds, display mode, placeholder wording) matches the menubar exactly;
+/// the prompt-cache tail is island-only. The island only decides how to paint
+/// both on its dark card.
 struct IslandContext: Equatable {
-    /// Display-ready text: `6%`, `12k / 200k tokens`,
-    /// `12k / 200k tokens · 6%`, or a placeholder sentence.
+    /// The shared context readout (`6%`, `12k / 200k tokens · 6%`, or a
+    /// placeholder). Empty when context usage is off and only the cache is shown.
     let text: String
+    /// The last-reply prompt-cache ratio (`Cache 92.0%`), appended to the same
+    /// line after ` · `. Nil when that readout is off or unknown. Drawn in the
+    /// line's neutral tone, never the context band's colour.
+    let cacheText: String?
     /// Band glyph (SF Symbol name); nil out of band and for placeholders.
     let glyph: String?
     let band: ContextBand
@@ -292,15 +297,15 @@ let islandEmptyStateText = "No OpenCode sessions"
 //
 //     folder name          age · updated
 //     title
-//     context usage
+//     context usage + prompt cache
 //
-// The folder is always there; the title when the session has one; the context
-// readout when that feature is on. Each line is a distinct concern, which is why
-// the title moved off the folder's line: sharing it meant the folder and the
-// title truncating each other. The last-update stamp stays on line 1 instead of
-// joining the context line: both times belong to the session as a whole, and a
-// right-aligned column of them reads as one glance — the context line is about
-// the window, which is a different question.
+// The folder is always there; the title when the session has one; the third line
+// when context usage or the prompt-cache tail is on. Each line is a distinct
+// concern, which is why the title moved off the folder's line: sharing it meant
+// the folder and the title truncating each other. The last-update stamp stays on
+// line 1 instead of joining the third line: both times belong to the session as a
+// whole, and a right-aligned column of them reads as one glance — the third line
+// is about the prompt, which is a different question.
 
 /// Height of a one-line row — the original single-line row, unchanged.
 let islandRowOneLineHeight: CGFloat = 30
@@ -1189,7 +1194,7 @@ final class IslandPanel {
     private static func signature(for rows: [IslandRow], folded: Int) -> String {
         let list = rows
             .map { row in
-                let context = row.context.map { "\($0.text)|\($0.glyph ?? "-")|\($0.band.rawValue)" } ?? "-"
+                let context = row.context.map { "\($0.text)|\($0.cacheText ?? "-")|\($0.glyph ?? "-")|\($0.band.rawValue)" } ?? "-"
                 return "\(row.name)|\(row.title ?? "-")|\(row.status.rawValue)|\(row.duration)|\(row.stamp)|\(row.pid.map { String($0) } ?? "-")|\(context)"
             }
             .joined(separator: "\u{1}")
@@ -4462,11 +4467,11 @@ private final class IslandActivityView: NSView, IslandFlankElement {
 ///
 ///     folder name                      age
 ///     title
-///     context usage
+///     context usage + prompt cache
 ///
-/// The folder is always there; the title when the session has one; the context
-/// readout when that feature is on. A row is exactly as tall as the lines it
-/// shows, so an absent line collapses the row rather than leaving a gap.
+/// The folder is always there; the title when the session has one; the third line
+/// when context usage or the prompt-cache tail is on. A row is exactly as tall as
+/// the lines it shows, so an absent line collapses the row rather than leaving a gap.
 private final class IslandRowView: NSView {
     var onSelect: (@MainActor (Int32?) -> Void)?
 
@@ -4762,9 +4767,27 @@ private final class IslandRowView: NSView {
         contextGlyph.isHidden = true
         contextGlyph.image = nil
         if let context {
-            contextLabel.stringValue = context.text
             let color = Self.contextColor(for: context.band)
             contextLabel.textColor = color
+            if let cacheText = context.cacheText {
+                let font = contextLabel.font
+                    ?? NSFont.systemFont(ofSize: islandCardSecondaryFontSize, weight: .regular)
+                let composed = NSMutableAttributedString()
+                if !context.text.isEmpty {
+                    composed.append(NSAttributedString(string: context.text, attributes: [
+                        .font: font, .foregroundColor: color
+                    ]))
+                    composed.append(NSAttributedString(string: " · ", attributes: [
+                        .font: font, .foregroundColor: color
+                    ]))
+                }
+                composed.append(NSAttributedString(string: cacheText, attributes: [
+                    .font: font, .foregroundColor: Self.contextColor(for: .none)
+                ]))
+                contextLabel.attributedStringValue = composed
+            } else {
+                contextLabel.stringValue = context.text
+            }
             if let symbol = context.glyph,
                let image = islandSymbolImage(symbol: symbol, color: color, pointSize: 11) {
                 contextGlyph.image = image

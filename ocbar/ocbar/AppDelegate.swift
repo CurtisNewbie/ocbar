@@ -84,6 +84,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private let contextUsageDisplayKey = "ocbar.contextUsageDisplay"
     private let contextUsageWarnKey = "ocbar.contextUsageWarn"
     private let contextUsageCriticalKey = "ocbar.contextUsageCritical"
+    private let promptCacheKey = "ocbar.promptCache"
     /// The collapsed pill's server-CPU readout. `serviceCPU` names **whose** CPU it is — the server
     /// tree, not the machine — and whether it is drawn at all; the value handed over is always that
     /// tree's share of **one core** (`AppState.serviceCPU`), and *which* unit it is drawn in is the
@@ -429,6 +430,16 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return stored
     }
 
+    /// The island's prompt-cache readout: **default on** and independent of
+    /// `contextUsageEnabled`. It comes from the last completed assistant turn,
+    /// which the monitor already fetches for the context readout; when context
+    /// usage is off, the cache tail still runs that fetch. The dropdown never
+    /// shows it.
+    private var promptCacheEnabled: Bool {
+        guard let stored = UserDefaults.standard.object(forKey: promptCacheKey) as? Bool else { return true }
+        return stored
+    }
+
     private func contextUsageMenu() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
@@ -437,6 +448,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         toggle.target = self
         toggle.state = contextUsageEnabled ? .on : .off
         submenu.addItem(toggle)
+
+        let cacheToggle = NSMenuItem(title: "Show prompt cache", action: #selector(promptCacheToggled(_:)), keyEquivalent: "")
+        cacheToggle.target = self
+        cacheToggle.state = promptCacheEnabled ? .on : .off
+        submenu.addItem(cacheToggle)
         submenu.addItem(.separator())
 
         for (index, display) in ContextDisplayMode.allCases.enumerated() {
@@ -464,7 +480,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             submenu.addItem(item)
         }
 
-        let item = NSMenuItem(title: "Context usage", action: nil, keyEquivalent: "")
+        let item = NSMenuItem(title: "Context & cache", action: nil, keyEquivalent: "")
         item.submenu = submenu
         item.isEnabled = true
         return item
@@ -472,6 +488,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
 
     @objc private func contextUsageToggled(_ sender: NSMenuItem) {
         UserDefaults.standard.set(!contextUsageEnabled, forKey: contextUsageKey)
+        render(currentState, forceMenuRefresh: true)
+    }
+
+    @objc private func promptCacheToggled(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(!promptCacheEnabled, forKey: promptCacheKey)
         render(currentState, forceMenuRefresh: true)
     }
 
@@ -1214,17 +1235,18 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
     }
 
-    /// The island's context line for one session, or nil when the feature is
-    /// off — in which case the island row renders exactly as it did before
-    /// context usage existed. Reads no endpoint itself: it reuses the value the
-    /// monitor already filled (throttled to 2s per session).
+    /// The island's third line for one session: the shared context readout when
+    /// that feature is on, the last-reply prompt-cache ratio when its own toggle
+    /// is on (appended after ` · `), or both. Nil only when both are off/unknown.
     private func islandContext(for session: SessionInfo) -> IslandContext? {
-        guard contextUsageEnabled else { return nil }
-        let presentation = contextPresentation(for: session)
+        let presentation = contextUsageEnabled ? contextPresentation(for: session) : nil
+        let cacheText = promptCacheEnabled ? session.cacheFraction.map(promptCacheLabel) : nil
+        guard presentation != nil || cacheText != nil else { return nil }
         return IslandContext(
-            text: presentation.displayText(contextUsageDisplay),
-            glyph: presentation.band.glyph,
-            band: presentation.band
+            text: presentation?.displayText(contextUsageDisplay) ?? "",
+            cacheText: cacheText,
+            glyph: presentation.flatMap { $0.band.glyph },
+            band: presentation?.band ?? .none
         )
     }
 

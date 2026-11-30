@@ -240,9 +240,9 @@ class SessionMonitor {
     private var modelUsable: [String: Int] = [:]
     private var modelUsableFetchedAt: Date?
     private let modelUsableTTL: TimeInterval = 300
-    /// Last computed context usage per session, with the fetch time, so the
-    /// 0.5s poll does not re-fetch each time.
-    private var contextCache: [String: (ctx: SessionContext, fetchedAt: Date)] = [:]
+    /// Last computed context usage and last-reply cache ratio per session, with
+    /// the fetch time, so the 0.5s poll does not re-fetch each time.
+    private var contextCache: [String: (ctx: SessionContext, cache: Double?, fetchedAt: Date)] = [:]
     private let contextRefreshInterval: TimeInterval = 2
     /// The server tree's CPU (server + its descendants), sampled once per scan tick. See
     /// `ServiceCPUSampler`.
@@ -540,6 +540,13 @@ class SessionMonitor {
         (UserDefaults.standard.object(forKey: "ocbar.contextUsage") as? Bool) ?? false
     }
 
+    /// Prompt-cache gate; **default on**. Reads `UserDefaults` directly so a
+    /// toggle needs no restart. It shares `fillContext`'s per-session message
+    /// fetch with the context readout.
+    private var promptCacheEnabled: Bool {
+        (UserDefaults.standard.object(forKey: "ocbar.promptCache") as? Bool) ?? true
+    }
+
     /// Gate for the server-CPU readout; **default on** — a readout hidden behind a menu is a no-op
     /// feature. Reads `UserDefaults` directly so a toggle needs no restart.
     ///
@@ -552,11 +559,12 @@ class SessionMonitor {
 
     // MARK: - Context-window usage
 
-    /// Fill each visible session's `context` before publishing. Only runs when
-    /// enabled; the `/api/model` map is TTL-cached and each session is refreshed
-    /// at most every `contextRefreshInterval` seconds.
+    /// Fill each visible session's `context` and last-reply cache ratio before
+    /// publishing. Runs when either readout is enabled; the `/api/model` map is
+    /// TTL-cached and each session is refreshed at most every
+    /// `contextRefreshInterval` seconds.
     private func fillContext(for sessions: inout [SessionInfo], endpoint: ServiceEndpoint) async {
-        guard contextUsageEnabled, !sessions.isEmpty else {
+        guard contextUsageEnabled || promptCacheEnabled, !sessions.isEmpty else {
             contextCache.removeAll()
             return
         }
@@ -568,12 +576,15 @@ class SessionMonitor {
             let id = sessions[i].id
             if let cached = contextCache[id], now.timeIntervalSince(cached.fetchedAt) < contextRefreshInterval {
                 sessions[i].context = cached.ctx
-            } else if let ctx = await fetchContext(endpoint: endpoint, sessionID: id, usableByKey: usableByKey) {
-                contextCache[id] = (ctx, now)
-                sessions[i].context = ctx
+                sessions[i].cacheFraction = cached.cache
+            } else if let readout = await fetchContext(endpoint: endpoint, sessionID: id, usableByKey: usableByKey) {
+                contextCache[id] = (readout.context, readout.cache, now)
+                sessions[i].context = readout.context
+                sessions[i].cacheFraction = readout.cache
             } else {
                 // Unknown this round: keep the last known value (or nil).
                 sessions[i].context = contextCache[id]?.ctx
+                sessions[i].cacheFraction = contextCache[id]?.cache
             }
         }
 
@@ -622,9 +633,10 @@ class SessionMonitor {
         return max(0, (context ?? 0) - mx)
     }
 
-    /// Fetch one session's context usage from its newest completed assistant
-    /// turn. Returns nil when unknown (no completed turn / no tokens / error).
-    private func fetchContext(endpoint: ServiceEndpoint, sessionID: String, usableByKey: [String: Int]) async -> SessionContext? {
+    /// Fetch one session's context usage and last-reply prompt-cache ratio from
+    /// its newest completed assistant turn. Returns nil when unknown (no
+    /// completed turn / no tokens / error).
+    private func fetchContext(endpoint: ServiceEndpoint, sessionID: String, usableByKey: [String: Int]) async -> (context: SessionContext, cache: Double?)? {
         guard let json = await getJSON(
                 endpoint: endpoint,
                 path: "api/session/\(sessionID)/message",
@@ -639,10 +651,13 @@ class SessionMonitor {
               let tokens = assistant["tokens"] as? [String: Any] else { return nil }
 
         let cache = tokens["cache"] as? [String: Any]
-        let used = ((tokens["input"] as? NSNumber)?.intValue ?? 0)
+        let input = (tokens["input"] as? NSNumber)?.intValue ?? 0
+        let cacheRead = (cache?["read"] as? NSNumber)?.intValue ?? 0
+        let used = input
             + ((tokens["output"] as? NSNumber)?.intValue ?? 0)
-            + ((cache?["read"] as? NSNumber)?.intValue ?? 0)
+            + cacheRead
             + ((cache?["write"] as? NSNumber)?.intValue ?? 0)
+        let cacheFraction = promptCacheFraction(input: input, cacheRead: cacheRead)
 
         var limit: Int?
         if let model = assistant["model"] as? [String: Any],
@@ -656,7 +671,7 @@ class SessionMonitor {
             return Double(used) / Double(limit)
         }()
 
-        return SessionContext(used: used, limit: limit, fraction: fraction)
+        return (SessionContext(used: used, limit: limit, fraction: fraction), cacheFraction)
     }
 
     private func publish(sessions: [SessionInfo]) {
