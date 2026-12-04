@@ -4,7 +4,9 @@ import Foundation
 // 1. the head selection of the card's question queue (Models.swift's `islandQuestionHead`): rows in
 //    ranked order, arrival order within and across them, and the form the user hid;
 // 2. the reminders a tick publishes (Models.swift's `reminderEvents`): which session each dismissal and
-//    transition is about, and the order they fire in.
+//    transition is about, and the order they fire in;
+// 3. the card's blank click (Models.swift's `islandCardClickToggles`): swallowed while the open
+//    animation runs, a toggle otherwise.
 
 var failures = 0
 var checks = 0
@@ -264,6 +266,19 @@ do {
         sessions: [session("ses_a", .waiting), session("ses_b", .busy), session("ses_c", .error)]
     )
     check("a session whose status does not change publishes nothing", events.isEmpty, "got \(events)")
+}
+
+// 1. The card's blank click: swallowed while the open animation runs (the second click of a
+//    double-click is the pointer arriving, not a decision to fold), a toggle otherwise.
+do {
+    check("a click while the open animation runs is swallowed",
+          islandCardClickToggles(expanded: true, openAnimationRunning: true) == false)
+    check("a click after the open animation folds the card",
+          islandCardClickToggles(expanded: true, openAnimationRunning: false))
+    check("a click on the collapsed pill still opens it",
+          islandCardClickToggles(expanded: false, openAnimationRunning: false))
+    check("the open deadline does not gate a collapsed card",
+          islandCardClickToggles(expanded: false, openAnimationRunning: true))
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")

@@ -626,3 +626,13 @@ struct SSEEvent {
     let type: String
     let data: String
 }
+
+// MARK: - Island card click
+
+/// Whether a blank click on the card toggles it. While the open animation is still running the click
+/// is swallowed: it is the pointer arriving on the card it just opened — the second click of a
+/// double-click — not a decision to fold what has not finished opening. Only an open has a window to
+/// protect; a collapsed card has nothing in flight.
+func islandCardClickToggles(expanded: Bool, openAnimationRunning: Bool) -> Bool {
+    !(expanded && openAnimationRunning)
+}

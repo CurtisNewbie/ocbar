@@ -1053,6 +1053,12 @@ final class IslandPanel {
     private var questionArmed: Bool { question != nil }
     private var lastSignature: String?
     private var expandedState = false
+    /// When the card's open animation finishes. A blank click inside that window is swallowed
+    /// (`islandCardClickToggles`): it is the pointer arriving on the card it just opened, not a
+    /// decision to fold it, and folding there closed the card in the middle of its own opening.
+    /// Only an animated open arms it; a fold clears it. Read against `Date()`, so a run loop that
+    /// stalls past the deadline can only ever allow the click, never lose one.
+    private var openAnimationEndsAt: Date?
     private var visible = false
     private var expandWork: DispatchWorkItem?
     private var collapseWork: DispatchWorkItem?
@@ -1072,6 +1078,14 @@ final class IslandPanel {
     /// card would come back 0.35s later, every time, on the one path where the user has explicitly
     /// said they are done with it.
     private var hoverLatched = false
+
+    /// Whether the card's open animation is still running. Read from the deadline rather than an
+    /// animation callback: every later frame move cancels and restarts the animation, and the click
+    /// only ever needs "is it still growing?" for the window it lands in.
+    private var openAnimationRunning: Bool {
+        guard let endsAt = openAnimationEndsAt else { return false }
+        return Date() < endsAt
+    }
 
     /// What an alert is, once armed: which transition fired, the session it is about — its id, so it can be
     /// retracted when that session's reason for the reminder is gone and no other session's dismissal can
@@ -1425,6 +1439,10 @@ final class IslandPanel {
             // alert, so this guard only ever refuses the fold. A question card makes the same argument for
             // the same reason: its exits are `Hide` and its form settling.
             guard !((self.alertArmed || self.questionArmed) && self.expandedState) else { return }
+            // A blank click inside the open's window is not a decision to fold (see
+            // `openAnimationEndsAt`); `islandCardClickToggles` owns the rule.
+            guard islandCardClickToggles(expanded: self.expandedState,
+                                         openAnimationRunning: self.openAnimationRunning) else { return }
             self.setExpanded(!self.expandedState, animated: true)
         }
         // The footer's gear — the one control on every card, alert or not. Answered one layer up, by the
@@ -1938,6 +1956,7 @@ final class IslandPanel {
         let panel = ensurePanel()
         cancelPending()
         expandedState = false
+        openAnimationEndsAt = nil
         applyAppearance(expanded: false, metrics: metrics, animated: false)
         setFrame(frame(expanded: false, metrics: metrics), display: false, animated: false)
         panel.alphaValue = 0
@@ -1981,6 +2000,7 @@ final class IslandPanel {
         cancelPending()
         stopHoverTimer()
         expandedState = false
+        openAnimationEndsAt = nil
         // An off-screen card holds no keyboard: a disabled island or a retired display hands the
         // terminal its typing back exactly as a fold does.
         releaseQuestionKeyboard()
@@ -2006,6 +2026,10 @@ final class IslandPanel {
         // has not answered, not the hover machine re-opening what they closed.
         if value { hoverLatched = false }
         expandedState = value
+        let time = duration ?? animationDuration
+        // The open's own window (see `openAnimationEndsAt`): a non-animated open has nothing growing,
+        // so it arms nothing; every fold clears it, including the folds other than this one's.
+        openAnimationEndsAt = (value && animated) ? Date().addingTimeInterval(time) : nil
         // A fold ends the card's one keyboard moment wherever it came from (the deadline, `Hide`,
         // the menubar); the terminal gets its typing back here rather than on the next tick.
         syncQuestionKeyboard()
@@ -2014,7 +2038,6 @@ final class IslandPanel {
         updateRowOnScreen()
         guard visible else { return }
         let metrics = currentMetrics()
-        let time = duration ?? animationDuration
         applyAppearance(expanded: value, metrics: metrics, animated: animated, duration: time)
         let target = frame(expanded: value, metrics: metrics)
         setFrame(target, display: true, animated: animated, duration: time)
