@@ -1053,14 +1053,6 @@ final class IslandPanel {
     private var questionArmed: Bool { question != nil }
     private var lastSignature: String?
     private var expandedState = false
-    /// When the card stops refusing a blank click. The open's own animation is the floor, but the
-    /// second click of an accidental double-click can land after a fast 0.3s open; the system's
-    /// double-click interval is longer (0.5s by default), so the guard runs for whichever is longer
-    /// (`islandOpenClickGuard`). A blank click inside that window is the pointer arriving on the card
-    /// it just opened, not a decision to fold it, and folding there closed the card in the middle of
-    /// its own opening. Only an animated open arms it; a fold clears it. Read against `Date()`, so a
-    /// run loop that stalls past the deadline can only ever allow the click, never lose one.
-    private var openClickGuardEndsAt: Date?
     private var visible = false
     private var expandWork: DispatchWorkItem?
     private var collapseWork: DispatchWorkItem?
@@ -1080,14 +1072,6 @@ final class IslandPanel {
     /// card would come back 0.35s later, every time, on the one path where the user has explicitly
     /// said they are done with it.
     private var hoverLatched = false
-
-    /// Whether the card is still inside its open click guard. Read from the deadline rather than an
-    /// animation callback: every later frame move cancels and restarts the animation, and the click
-    /// only ever needs "is the card too new to fold?" for the window it lands in.
-    private var openClickGuardRunning: Bool {
-        guard let endsAt = openClickGuardEndsAt else { return false }
-        return Date() < endsAt
-    }
 
     /// What an alert is, once armed: which transition fired, the session it is about — its id, so it can be
     /// retracted when that session's reason for the reminder is gone and no other session's dismissal can
@@ -1428,24 +1412,15 @@ final class IslandPanel {
         card.bottomPadding = bottomPadding
         card.onClick = { [weak self] in
             guard let self else { return }
-            // **An armed alert is not folded by a blank click.** Everything that reaches this closure is
-            // "not a session row and not a footer control" — the card's margins, and the inert `+k more`
-            // footnote and empty-state line, which this same path claims because `hitTest` deliberately lets
-            // both fall through. On a hover card that is the way out (the pointer is on the card because the
-            // user put it there), but an unprompted card has one way out and it is visible: `Hide`. Folding
-            // on a stray click would end the reminder silently — `setExpanded(false)` neither latches the
-            // hover open off nor ends the alert, so the card would sit armed and unseen, or, if the pointer
-            // happened to stay inside the collapsed hover rect, pop back 0.35s later off the 0.15s poll:
-            // one click, two outcomes. It is made no click at all. Clicking a *collapsed* card to open it
-            // still works — while an alert is armed only `collapse()` folds the card, and that ends the
-            // alert, so this guard only ever refuses the fold. A question card makes the same argument for
-            // the same reason: its exits are `Hide` and its form settling.
-            guard !((self.alertArmed || self.questionArmed) && self.expandedState) else { return }
-            // A blank click inside the open's window is not a decision to fold (see
-            // `openClickGuardEndsAt`); `islandCardClickToggles` owns the rule.
-            guard islandCardClickToggles(expanded: self.expandedState,
-                                         openClickGuardRunning: self.openClickGuardRunning) else { return }
-            self.setExpanded(!self.expandedState, animated: true)
+            // **A blank click only opens.** Everything that reaches this closure is "not a session row
+            // and not a footer control" — the card's margins, and the inert `+k more` footnote and
+            // empty-state line, which `hitTest` deliberately lets both fall through. On an expanded card
+            // that click does nothing: a stray click, and the second click of a double-click in
+            // particular, must not fold the card it just opened or the user is reading. The ways out are
+            // the pointer leaving (`hoverCloseDelay`), a row click, `Hide`, the gear's menu and the
+            // menubar. `islandCardBlankClickOpens` owns the rule; a collapsed click still opens.
+            guard islandCardBlankClickOpens(expanded: self.expandedState) else { return }
+            self.setExpanded(true, animated: true)
         }
         // The footer's gear — the one control on every card, alert or not. Answered one layer up, by the
         // app delegate, which owns the single menu; **nothing is folded here**, because the menu being about
@@ -1958,7 +1933,6 @@ final class IslandPanel {
         let panel = ensurePanel()
         cancelPending()
         expandedState = false
-        openClickGuardEndsAt = nil
         applyAppearance(expanded: false, metrics: metrics, animated: false)
         setFrame(frame(expanded: false, metrics: metrics), display: false, animated: false)
         panel.alphaValue = 0
@@ -2002,7 +1976,6 @@ final class IslandPanel {
         cancelPending()
         stopHoverTimer()
         expandedState = false
-        openClickGuardEndsAt = nil
         // An off-screen card holds no keyboard: a disabled island or a retired display hands the
         // terminal its typing back exactly as a fold does.
         releaseQuestionKeyboard()
@@ -2029,11 +2002,6 @@ final class IslandPanel {
         if value { hoverLatched = false }
         expandedState = value
         let time = duration ?? animationDuration
-        // The open's own window (see `openClickGuardEndsAt`): a non-animated open has nothing to guard,
-        // so it arms nothing; every fold clears it. The system's double-click interval extends it past
-        // the animation, so the second click of a slow double-click is still refused.
-        let guardWindow = islandOpenClickGuard(animation: time, doubleClickInterval: NSEvent.doubleClickInterval)
-        openClickGuardEndsAt = (value && animated) ? Date().addingTimeInterval(guardWindow) : nil
         // A fold ends the card's one keyboard moment wherever it came from (the deadline, `Hide`,
         // the menubar); the terminal gets its typing back here rather than on the next tick.
         syncQuestionKeyboard()

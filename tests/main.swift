@@ -5,9 +5,8 @@ import Foundation
 //    ranked order, arrival order within and across them, and the form the user hid;
 // 2. the reminders a tick publishes (Models.swift's `reminderEvents`): which session each dismissal and
 //    transition is about, and the order they fire in;
-// 3. the card's blank click (Models.swift's `islandCardClickToggles` and `islandOpenClickGuard`):
-//    swallowed for the open's animation or the system's double-click interval, whichever is longer;
-//    a toggle otherwise.
+// 3. the card's blank click (Models.swift's `islandCardBlankClickOpens`): opens a collapsed card,
+//    inert on an expanded one.
 
 var failures = 0
 var checks = 0
@@ -269,23 +268,13 @@ do {
     check("a session whose status does not change publishes nothing", events.isEmpty, "got \(events)")
 }
 
-// 1. The card's blank click: swallowed inside the open click guard (the open's animation or the
-//    system's double-click interval, whichever is longer — the second click of a double-click is the
-//    pointer arriving, not a decision to fold), a toggle otherwise. The durations below are
-//    illustrative; the panel passes `animationDuration` and `NSEvent.doubleClickInterval`.
+// 1. The card's blank click: opens a collapsed card, inert on an expanded one — so the second click
+//    of a double-click cannot fold the card it just opened.
 do {
-    check("a click inside the open click guard is swallowed",
-          islandCardClickToggles(expanded: true, openClickGuardRunning: true) == false)
-    check("a click after the open click guard folds the card",
-          islandCardClickToggles(expanded: true, openClickGuardRunning: false))
-    check("a click on the collapsed pill still opens it",
-          islandCardClickToggles(expanded: false, openClickGuardRunning: false))
-    check("the click guard does not gate a collapsed card",
-          islandCardClickToggles(expanded: false, openClickGuardRunning: true))
-    check("the click guard outlasts a fast open until the double-click interval",
-          islandOpenClickGuard(animation: 0.3, doubleClickInterval: 0.5) == 0.5)
-    check("a longer open animation still governs the guard",
-          islandOpenClickGuard(animation: 0.6, doubleClickInterval: 0.5) == 0.6)
+    check("a blank click on the collapsed pill opens it",
+          islandCardBlankClickOpens(expanded: false))
+    check("a blank click on the expanded card is inert",
+          islandCardBlankClickOpens(expanded: true) == false)
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")

@@ -8,9 +8,9 @@ trap 'rm -rf "$TMP"' EXIT
 BIN="$TMP/tests"
 
 # shortcut: IslandPanel.swift is not compiled here, so resolveQuestion's call into islandQuestionHead,
-# the hidden release in pruneQuestionState, the panel's retractAlert session-id match, the card click
-# guard's own deadline (`openClickGuardEndsAt`) and AppDelegate's reminder wiring are untested. Extend
-# this list when a seam reaches into another file.
+# the hidden release in pruneQuestionState, the panel's retractAlert session-id match, the card
+# click's own `expandedState` gate and AppDelegate's reminder wiring are untested. Extend this list
+# when a seam reaches into another file.
 swiftc \
   -sdk "$SDK" \
   -target arm64-apple-macos13.0 \
