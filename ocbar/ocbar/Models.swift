@@ -626,12 +626,3 @@ struct SSEEvent {
     let type: String
     let data: String
 }
-
-// MARK: - Island card click
-
-/// Whether a blank click on the card opens it. Only a collapsed card opens: on an expanded card the
-/// blank area is inert, so a stray click — the second of a double-click included — cannot fold the
-/// card it just opened or the user is reading.
-func islandCardBlankClickOpens(expanded: Bool) -> Bool {
-    !expanded
-}

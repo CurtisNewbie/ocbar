@@ -1410,18 +1410,6 @@ final class IslandPanel {
         card.rowInset = rowInset
         card.summaryRowHeight = summaryRowHeight
         card.bottomPadding = bottomPadding
-        card.onClick = { [weak self] in
-            guard let self else { return }
-            // **A blank click only opens.** Everything that reaches this closure is "not a session row
-            // and not a footer control" — the card's margins, and the inert `+k more` footnote and
-            // empty-state line, which `hitTest` deliberately lets both fall through. On an expanded card
-            // that click does nothing: a stray click, and the second click of a double-click in
-            // particular, must not fold the card it just opened or the user is reading. The ways out are
-            // the pointer leaving (`hoverCloseDelay`), a row click, `Hide`, the gear's menu and the
-            // menubar. `islandCardBlankClickOpens` owns the rule; a collapsed click still opens.
-            guard islandCardBlankClickOpens(expanded: self.expandedState) else { return }
-            self.setExpanded(true, animated: true)
-        }
         // The footer's gear — the one control on every card, alert or not. Answered one layer up, by the
         // app delegate, which owns the single menu; **nothing is folded here**, because the menu being about
         // to open collapses every island itself (`NSMenuDelegate.menuWillOpen`), and a fold on this path
@@ -2524,28 +2512,26 @@ private final class IslandWindow: NSPanel {
 
 // MARK: - Card
 
-/// Draws the black capsule (radius per state) and owns click handling for the
-/// whole surface. Hover is polled by `IslandPanel`, not tracked here.
+/// Draws the black capsule (radius per state) and routes clicks to the rows and the footer's controls.
+/// The rest of the surface is inert: the card opens and folds by hover only (`IslandPanel` polls it).
 ///
 /// It holds four kinds of child: the session rows, the inert `+k more` footnote, the inert line that stands
 /// in for the rows when there are none, and the footer's two controls — the settings gear, which is always
 /// there, and the alert's `Hide`, which joins it.
 private final class IslandCardView: NSView {
-    var onClick: (@MainActor () -> Void)?
     var rowViews: [IslandRowView] = [] {
         didSet { needsLayout = true }
     }
     /// The inert `+k more` row, when the list was folded. Never part of
     /// `rowViews`: `hitTest` below hands clicks to session rows and to the footer's
     /// controls in their own frames, and never to this, so a click on the summary
-    /// falls through to the card's expand/collapse toggle like any other blank part
-    /// of the card.
+    /// lands on the card's inert blank area like any other non-control.
     var summaryView: IslandSummaryView? {
         didSet { needsLayout = true }
     }
     /// The inert line the card shows when it has **no session rows at all** (`No OpenCode sessions`). Owned by
     /// the panel, which is what knows there is nothing to list (`IslandPanel.rebuildEmptyState`), and inert for
-    /// the summary's reason: `hitTest` never names it, so a click on it falls through to the card's toggle.
+    /// the summary's reason: `hitTest` never names it, so a click on it lands on the blank card.
     /// Its height is `emptyStateHeight` — one row's — which `contentHeight` and `layout()` both read.
     var emptyStateView: IslandEmptyStateView? {
         didSet { needsLayout = true }
@@ -2670,32 +2656,26 @@ private final class IslandCardView: NSView {
     /// the same constant (`IslandPanel.actionRowHeight`).
     private var actionRowHeight: CGFloat { summaryRowHeight }
 
-    // Anything not claimed by a row toggles the island.
-    override func mouseDown(with event: NSEvent) { onClick?() }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
+    // Anything not claimed by a row or a control is inert: the surface is hover-only, with no click to
+    // open or fold it.
     // Route every click explicitly: a visible row claims its own clicks, the
-    // footer's controls claim theirs, and the rest of the card claims the remainder
-    // (so clicks on the collapsed status dots still toggle, without relying on
-    // responder-chain forwarding). The summary and the empty-state line are
-    // deliberately not candidates, so they stay inert as rows; the two footer
-    // controls are, but only inside their own frames — the card's blank area must
-    // keep toggling the island everywhere else (`onClick` itself refuses that
-    // toggle while an alert is armed, which is where the alert's one-way-out is
-    // kept, not here).
+    // footer's controls claim theirs, and the question block descends into its
+    // controls. The summary and the empty-state line are deliberately not
+    // candidates, so they stay inert as rows; everything else returns the card
+    // itself, whose blank area does nothing.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
-        // **The gear first, and before the alert's refusal below.** It has to work while an alert is armed:
-        // `Hide` is that alert's answer, and settings are not an answer to anything — the card's blank area is
-        // the one place that deliberately stops toggling then. Same rule as the button: the view itself, not
-        // its `hitTest`, so a click never descends into the glyph.
+        // **The gear first, and before anything else.** It has to work while an alert is armed:
+        // `Hide` is that alert's answer, and settings are not an answer to anything — the card's blank
+        // area is inert on every card. Same rule as the button: the view itself, not its `hitTest`, so
+        // a click never descends into the glyph.
         //
         // **The alpha gate is load-bearing here, not a formality.** While the card is collapsed the window is
         // the pill's frame, and on an *empty* card the footer starts at `contentTop` (8) in a 24/32pt capsule —
         // so the gear's frame can lie inside the collapsed bounds. It is alpha 0 there because every fold goes
         // through `applyAppearance` with the gear in `contentViews`, and this gate is what turns that into "the
-        // click falls through to the pill's toggle". A collapsed gear that kept its alpha would be a dead
+        // click lands on the inert blank card". A collapsed gear that kept its alpha would be a dead
         // 31 × 24 hole in the island.
         if settingsButton.alphaValue > 0.5, settingsButton.frame.contains(local) {
             return settingsButton
@@ -2712,8 +2692,8 @@ private final class IslandCardView: NSView {
             return view
         }
         // The question block, descended into: its option rows, chevrons and text field are the
-        // controls, and a click on its blank parts must not fall through to the card's toggle — the
-        // block is a form, not padding.
+        // controls, and a click on its blank parts must be swallowed by the block rather than returned
+        // to the card — the block is a form, not padding.
         if let questionView, questionView.alphaValue > 0.5, questionView.frame.contains(local) {
             return questionView.hitTest(local) ?? questionView
         }
@@ -4955,7 +4935,7 @@ private final class IslandRowView: NSView {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
-    // Claim the click so it never bubbles up to the card's collapse toggle.
+    // Claim the click so it never bubbles up to the card's inert blank area.
     override func mouseDown(with event: NSEvent) { onSelect?(pid) }
 
     // The panel is a non-key, non-activating window, so the first click would
@@ -6175,7 +6155,7 @@ private final class IslandQuestionOptionView: NSView {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
-    // Claim the click so it never reaches the card's blank-area toggle.
+    // Claim the click so it never reaches the card's inert blank area.
     override func mouseDown(with event: NSEvent) { onSelect?() }
 
     // The panel is non-key and non-activating, so the first click would otherwise be swallowed.
