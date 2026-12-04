@@ -629,10 +629,17 @@ struct SSEEvent {
 
 // MARK: - Island card click
 
-/// Whether a blank click on the card toggles it. While the open animation is still running the click
-/// is swallowed: it is the pointer arriving on the card it just opened — the second click of a
+/// How long a freshly opened card refuses the blank click. The open's own animation is the floor, but
+/// the second click of an accidental double-click can land after a fast 0.3s open and still belong to
+/// the same gesture, so the system's double-click interval wins where it is longer.
+func islandOpenClickGuard(animation: TimeInterval, doubleClickInterval: TimeInterval) -> TimeInterval {
+    max(animation, doubleClickInterval)
+}
+
+/// Whether a blank click on the card toggles it. While the open click guard is running the click is
+/// swallowed: it is the pointer arriving on the card it just opened — the second click of a
 /// double-click — not a decision to fold what has not finished opening. Only an open has a window to
 /// protect; a collapsed card has nothing in flight.
-func islandCardClickToggles(expanded: Bool, openAnimationRunning: Bool) -> Bool {
-    !(expanded && openAnimationRunning)
+func islandCardClickToggles(expanded: Bool, openClickGuardRunning: Bool) -> Bool {
+    !(expanded && openClickGuardRunning)
 }

@@ -1053,12 +1053,14 @@ final class IslandPanel {
     private var questionArmed: Bool { question != nil }
     private var lastSignature: String?
     private var expandedState = false
-    /// When the card's open animation finishes. A blank click inside that window is swallowed
-    /// (`islandCardClickToggles`): it is the pointer arriving on the card it just opened, not a
-    /// decision to fold it, and folding there closed the card in the middle of its own opening.
-    /// Only an animated open arms it; a fold clears it. Read against `Date()`, so a run loop that
-    /// stalls past the deadline can only ever allow the click, never lose one.
-    private var openAnimationEndsAt: Date?
+    /// When the card stops refusing a blank click. The open's own animation is the floor, but the
+    /// second click of an accidental double-click can land after a fast 0.3s open; the system's
+    /// double-click interval is longer (0.5s by default), so the guard runs for whichever is longer
+    /// (`islandOpenClickGuard`). A blank click inside that window is the pointer arriving on the card
+    /// it just opened, not a decision to fold it, and folding there closed the card in the middle of
+    /// its own opening. Only an animated open arms it; a fold clears it. Read against `Date()`, so a
+    /// run loop that stalls past the deadline can only ever allow the click, never lose one.
+    private var openClickGuardEndsAt: Date?
     private var visible = false
     private var expandWork: DispatchWorkItem?
     private var collapseWork: DispatchWorkItem?
@@ -1079,11 +1081,11 @@ final class IslandPanel {
     /// said they are done with it.
     private var hoverLatched = false
 
-    /// Whether the card's open animation is still running. Read from the deadline rather than an
+    /// Whether the card is still inside its open click guard. Read from the deadline rather than an
     /// animation callback: every later frame move cancels and restarts the animation, and the click
-    /// only ever needs "is it still growing?" for the window it lands in.
-    private var openAnimationRunning: Bool {
-        guard let endsAt = openAnimationEndsAt else { return false }
+    /// only ever needs "is the card too new to fold?" for the window it lands in.
+    private var openClickGuardRunning: Bool {
+        guard let endsAt = openClickGuardEndsAt else { return false }
         return Date() < endsAt
     }
 
@@ -1440,9 +1442,9 @@ final class IslandPanel {
             // the same reason: its exits are `Hide` and its form settling.
             guard !((self.alertArmed || self.questionArmed) && self.expandedState) else { return }
             // A blank click inside the open's window is not a decision to fold (see
-            // `openAnimationEndsAt`); `islandCardClickToggles` owns the rule.
+            // `openClickGuardEndsAt`); `islandCardClickToggles` owns the rule.
             guard islandCardClickToggles(expanded: self.expandedState,
-                                         openAnimationRunning: self.openAnimationRunning) else { return }
+                                         openClickGuardRunning: self.openClickGuardRunning) else { return }
             self.setExpanded(!self.expandedState, animated: true)
         }
         // The footer's gear — the one control on every card, alert or not. Answered one layer up, by the
@@ -1956,7 +1958,7 @@ final class IslandPanel {
         let panel = ensurePanel()
         cancelPending()
         expandedState = false
-        openAnimationEndsAt = nil
+        openClickGuardEndsAt = nil
         applyAppearance(expanded: false, metrics: metrics, animated: false)
         setFrame(frame(expanded: false, metrics: metrics), display: false, animated: false)
         panel.alphaValue = 0
@@ -2000,7 +2002,7 @@ final class IslandPanel {
         cancelPending()
         stopHoverTimer()
         expandedState = false
-        openAnimationEndsAt = nil
+        openClickGuardEndsAt = nil
         // An off-screen card holds no keyboard: a disabled island or a retired display hands the
         // terminal its typing back exactly as a fold does.
         releaseQuestionKeyboard()
@@ -2027,9 +2029,11 @@ final class IslandPanel {
         if value { hoverLatched = false }
         expandedState = value
         let time = duration ?? animationDuration
-        // The open's own window (see `openAnimationEndsAt`): a non-animated open has nothing growing,
-        // so it arms nothing; every fold clears it, including the folds other than this one's.
-        openAnimationEndsAt = (value && animated) ? Date().addingTimeInterval(time) : nil
+        // The open's own window (see `openClickGuardEndsAt`): a non-animated open has nothing to guard,
+        // so it arms nothing; every fold clears it. The system's double-click interval extends it past
+        // the animation, so the second click of a slow double-click is still refused.
+        let guardWindow = islandOpenClickGuard(animation: time, doubleClickInterval: NSEvent.doubleClickInterval)
+        openClickGuardEndsAt = (value && animated) ? Date().addingTimeInterval(guardWindow) : nil
         // A fold ends the card's one keyboard moment wherever it came from (the deadline, `Hide`,
         // the menubar); the terminal gets its typing back here rather than on the next tick.
         syncQuestionKeyboard()
