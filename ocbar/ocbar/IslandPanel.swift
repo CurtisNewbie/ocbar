@@ -1119,6 +1119,8 @@ final class IslandPanel {
     private var hopWork: DispatchWorkItem?
     private var hopTimer: Timer?
     private var hopStarted: Date?
+    /// Hops left in the current burst; a burst is rapid, and between bursts the card rests.
+    private var hopsRemaining = 0
     private var hopTarget: NSRect = .zero
     private var applyingHopFrame = false
 
@@ -1138,9 +1140,9 @@ final class IslandPanel {
     /// The unprompted card's entry travel, and the hop that keeps an armed alert moving.
     private let islandDropEntryTravel: CGFloat = 12
     private let islandHopTravel: CGFloat = 10
-    private let islandHopDuration: TimeInterval = 0.28
-    private let islandHopCycle: TimeInterval = 0.8
-    private var islandHopPause: TimeInterval { islandHopCycle - islandHopDuration }
+    private let islandHopDuration: TimeInterval = 0.14
+    private let islandHopBurst = 3
+    private let islandHopPause: TimeInterval = 1.0
 
     /// An alert's open, one-shot. Shorter than the hover's 0.3 on the same curve:
     /// the hover open answers the user, so it can afford to be unhurried, while an
@@ -2106,7 +2108,11 @@ final class IslandPanel {
     private func scheduleHop(after delay: TimeInterval) {
         guard hopAllowed else { return }
         hopWork?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.beginHop() }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.hopsRemaining = self.islandHopBurst
+            self.beginHop()
+        }
         hopWork = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
     }
@@ -2119,9 +2125,11 @@ final class IslandPanel {
         guard hopAllowed, dropWork == nil, hopTimer == nil else { return }
         let metrics = currentMetrics()
         guard !hoverRect(metrics: metrics).contains(NSEvent.mouseLocation) else {
-            scheduleHop(after: islandHopCycle)
+            hopsRemaining = 0
+            scheduleHop(after: islandHopPause)
             return
         }
+        if hopsRemaining == 0 { hopsRemaining = 1 }
         hopTarget = frame(expanded: true, metrics: metrics)
         hopStarted = Date()
         hopTimer = startFrameSampler { $0.stepHop() }
@@ -2142,9 +2150,16 @@ final class IslandPanel {
         }
         let elapsed = Date().timeIntervalSince(started)
         guard elapsed < islandHopDuration else {
+            // A burst is several hops back to back; the rest belongs between bursts, not between hops.
+            let remaining = hopsRemaining
             cancelHop()
             applyHopFrame(hopTarget)
-            scheduleHop(after: islandHopPause)
+            if remaining > 1 {
+                hopsRemaining = remaining - 1
+                beginHop()
+            } else {
+                scheduleHop(after: islandHopPause)
+            }
             return
         }
         let offset = islandHopOffset(elapsed: elapsed, hopDuration: islandHopDuration, travel: islandHopTravel)
@@ -2163,6 +2178,7 @@ final class IslandPanel {
         hopTimer?.invalidate()
         hopTimer = nil
         hopStarted = nil
+        hopsRemaining = 0
     }
 
     private var motionReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
