@@ -1157,7 +1157,7 @@ final class IslandPanel {
     /// One burst is one hop per entry, each shorter than the last: 8, 6, 4 points. One hop's duration is
     /// Models' `islandHopDuration`, shared with the tests.
     private let islandHopTravels: [CGFloat] = [8, 6, 4]
-    private let islandHopPause: TimeInterval = 1.5
+    private let islandHopPause: TimeInterval = 2.0
     private var islandHopBurst: Int { islandHopTravels.count }
 
     /// An alert's open, one-shot. Shorter than the hover's 0.3 on the same curve:
