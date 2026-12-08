@@ -753,6 +753,13 @@ final class IslandPanel {
     /// every island itself (`NSMenuDelegate.menuWillOpen`), so a fold on this path would only do it twice.
     var onSettingsRequested: (@MainActor () -> Void)?
 
+    /// The pointer rested on this card long enough to answer the alert's hop. Answered by the **host**,
+    /// because the hop is one motion for one alert: the alert's card is on every screen, so a rest on any
+    /// one of them answers it for all. Silencing only this panel would leave the display the pointer is not
+    /// on nudging beside the card being read — the same argument the row click makes
+    /// (`IslandHost.rowActivated`), for the same fan-out.
+    var onHopAnswered: (@MainActor () -> Void)?
+
     /// Whether the card is currently in its expanded state.
     var isExpanded: Bool { expandedState }
 
@@ -927,7 +934,8 @@ final class IslandPanel {
         alertGeneration += 1
         // Arming is new information, so it lifts a silence the pointer earned on the previous alert —
         // including a re-arm on the same session. Guarding this on "a different session" was the
-        // alternative, and it leaves a card that was ever hovered permanently still.
+        // alternative, and it leaves a card that was ever hovered permanently still. One alarm is one
+        // call on the host, which arms every panel, so this lift reaches every screen with it.
         hopSilenced = false
         hoverInsideSince = nil
         // The alert takes over **both** directions of the hover machine, a fold
@@ -1134,9 +1142,10 @@ final class IslandPanel {
     private var hopTravel: CGFloat = 0
     private var hopTarget: NSRect = .zero
     private var applyingHopFrame = false
-    /// Whether this alert's hop is over for good: the pointer rested inside the card for the dwell, so
-    /// the motion stops for that alert and only a newly armed one lifts it. Letting the pointer leaving
-    /// resume it was the alternative, and it restarts the motion under the hand that just stopped it.
+    /// Whether this alert's hop is over for good: the pointer rested inside some screen's card for the
+    /// dwell, so the motion stops on **every** screen and only a newly armed alert lifts it. Letting the
+    /// pointer leaving resume it was the alternative, and it restarts the motion under the hand that just
+    /// stopped it.
     private var hopSilenced = false
     /// When the pointer entered the card, which is the dwell `hopSilenced` is timed against. Cleared on
     /// the first poll that sees the pointer outside; nil means it is not inside.
@@ -2219,8 +2228,9 @@ final class IslandPanel {
 
     /// The pointer has rested on the card, so this alert's hop is over: the booked burst is dropped and
     /// an in-flight hop's frame goes back to rest (`stopHopAtRest`). Nothing re-books it — only a newly
-    /// armed alert lifts `hopSilenced`.
-    private func silenceHop() {
+    /// armed alert lifts `hopSilenced`. The host calls this on **every** panel, not just the one whose
+    /// dwell fired (`onHopAnswered`), because the hop is one motion per alert across all screens.
+    func silenceHop() {
         guard !hopSilenced else { return }
         hopSilenced = true
         stopHopAtRest()
@@ -2240,7 +2250,8 @@ final class IslandPanel {
     private var motionReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Only an armed alert's own card hops; a question card outranks the alert, and a folded or hidden
-    /// card has nothing to move. A card the pointer rested on adds its own stop (`hopSilenced`).
+    /// card has nothing to move. A rest on any screen's card is the alert's stop (`hopSilenced`, fanned out
+    /// by `IslandHost.hopAnswered`).
     private var hopAllowed: Bool { hopEligible && !hopSilenced }
 
     /// Whether the card is one a hop could belong to at all.
@@ -2361,14 +2372,16 @@ final class IslandPanel {
         guard visible else { return }
         let inside = hoverRect(metrics: currentMetrics()).contains(NSEvent.mouseLocation)
         // **The dwell is measured here and nowhere else**, because this poll is the only thing that sees
-        // the pointer move. Where it lands is a stop for the alert's hop (`silenceHop`); a pointer that
-        // grazes the card for less than `islandHopHoverDwell` is not a decision and leaves the motion up.
+        // the pointer move. Where it lands is a stop for the alert's hop, which the host then fans out to
+        // every panel (`onHopAnswered`) — a pointer that grazes the card for less than
+        // `islandHopHoverDwell` is not a decision and leaves the motion up.
         let now = Date()
         if inside {
             let since = hoverInsideSince ?? now
             hoverInsideSince = since
-            if hopEligible, islandHopStopsOnHover(insideSeconds: now.timeIntervalSince(since)) {
+            if hopEligible, !hopSilenced, islandHopStopsOnHover(insideSeconds: now.timeIntervalSince(since)) {
                 silenceHop()
+                onHopAnswered?()
             }
         } else {
             hoverInsideSince = nil
@@ -6506,10 +6519,12 @@ private final class IslandQuestionStepButton: NSView {
 /// when the displays change, so a panel never lingers on a screen that is gone.
 ///
 /// Each panel keeps its own state — hover poll, expansion, fold — because the
-/// island under the pointer is not the island on the other display. The cost of
-/// showing on every screen is therefore **one layer-26 window and one 0.15s
-/// hover poll per screen**, and one row-cap computation per screen (each draws
-/// its own budget from its own `visibleFrame`).
+/// island under the pointer is not the island on the other display. The one
+/// exception is the alert's hop: it is one motion for one alert, so a pointer
+/// resting on any screen's card silences it on all of them (`hopAnswered`).
+/// The cost of showing on every screen is therefore **one layer-26 window and
+/// one 0.15s hover poll per screen**, and one row-cap computation per screen
+/// (each draws its own budget from its own `visibleFrame`).
 @MainActor
 final class IslandHost {
 
@@ -6722,6 +6737,16 @@ final class IslandHost {
         collapse()
     }
 
+    /// A pointer rested on one screen's alert card: **stop the hop on every screen.**
+    ///
+    /// The hop is one motion for one alert, and the alert's card is shown on every display — so a rest on
+    /// any one of them is the user answering the motion, and the card on the display they are not looking
+    /// at must not keep nudging beside it. Same fan-out as `collapse()`, for the same "shown on every
+    /// screen" reason; the panel that saw the dwell silences itself first, and `silenceHop` is idempotent.
+    private func hopAnswered() {
+        for panel in panels { panel.silenceHop() }
+    }
+
     /// Open every screen's island on a session transition, and fold it back after
     /// `seconds`. The same fan-out as `update`, for the same reason: the alert is
     /// about a session, not about a display, so both screens say the same thing —
@@ -6813,6 +6838,9 @@ final class IslandHost {
             panel.onQuestionFoldReached = { [weak self] formID in
                 self?.foldQuestion(formID)
             }
+            // The alert's hop is one motion for one alert, so a rest on this card answers it on every
+            // screen's card, not only the one under the pointer.
+            panel.onHopAnswered = { [weak self] in self?.hopAnswered() }
             return panel
         }
         // Re-apply the current state so a rebuild does not blank the islands.
