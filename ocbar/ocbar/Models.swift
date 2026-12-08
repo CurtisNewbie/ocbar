@@ -696,6 +696,20 @@ struct AppState {
     }
 }
 
+/// The unprompted card's displacement above the rest frame's top edge at `elapsed`.
+func islandDropOffset(elapsed: TimeInterval, distance: CGFloat, response: TimeInterval, damping: CGFloat) -> CGFloat {
+    guard distance > 0, response > 0 else { return 0 }
+    guard elapsed > 0 else { return distance }
+    let omega = 2 * Double.pi / response
+    let envelope = distance * CGFloat(exp(-damping * omega * elapsed))
+    guard envelope >= dropSettleFloor else { return 0 }
+    return envelope * abs(cos(omega * elapsed))
+}
+
+/// Below this many points an envelope is the rest frame: the card is close enough that a further
+/// sample would only snap it there.
+private let dropSettleFloor: CGFloat = 0.5
+
 struct SSEEvent {
     let type: String
     let data: String

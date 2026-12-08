@@ -824,7 +824,7 @@ final class IslandPanel {
         }
         // An alert armed before its row existed opens the card on the first tick that has one.
         if alertArmed, !expandedState, !rows.isEmpty {
-            setExpanded(true, animated: true, duration: alertExpandDuration)
+            setExpanded(true, animated: true, duration: alertExpandDuration, drop: true)
         }
         // **A pending question takes the card by itself, once per form.** Unprompted like an alert —
         // the user did not hover — and on every screen, because the host fans this tick out to all of
@@ -834,7 +834,7 @@ final class IslandPanel {
         if let question, question.id != autoOpenedQuestionID, visible, !rows.isEmpty {
             autoOpenedQuestionID = question.id
             if !expandedState {
-                setExpanded(true, animated: true, duration: alertExpandDuration)
+                setExpanded(true, animated: true, duration: alertExpandDuration, drop: true)
             }
         }
         // The form is gone and nothing replaced it: the card folds. `collapse()` is not this — the
@@ -955,7 +955,7 @@ final class IslandPanel {
         // whole alert: the frame has nowhere else to move, and replaying the open would restart the fade for
         // no reason.
         guard !expandedState else { return }
-        setExpanded(true, animated: true, duration: alertExpandDuration)
+        setExpanded(true, animated: true, duration: alertExpandDuration, drop: true)
     }
 
     /// Retract the alert because its **reason** is gone — the user answered the prompt, or the session
@@ -1097,9 +1097,25 @@ final class IslandPanel {
     /// it was armed for.
     private var alertWork: DispatchWorkItem?
 
+    /// The drop's sampler state; `applyDropFrame` marks the frames it asks for.
+    private var dropWork: Timer?
+    private var dropStarted: Date?
+    private var dropTarget: NSRect = .zero
+    private var applyingDropFrame = false
+
     /// Whether an alert currently owns the card, read by the hover poll to know
     /// that the fold is not its to make.
     private var alertArmed: Bool { alert != nil }
+
+    /// The drop's two spring numbers and its sampling step; `islandDropOffset` owns the shape they
+    /// describe.
+    private let islandDropResponse: TimeInterval = 0.5
+    private let islandDropDamping: CGFloat = 0.45
+    private let islandDropStepInterval: TimeInterval = 1.0 / 60.0
+    /// A presentation bound, not a physics one: `islandDropOffset` accepts any damping above zero, and
+    /// with none at all its envelope never reaches the floor, so the panel would keep sampling a card
+    /// that never settles. Nothing calls the drop with zero damping today; this is the sampler's own stop.
+    private let islandDropMaximumSeconds: TimeInterval = 2
 
     /// An alert's open, one-shot. Shorter than the hover's 0.3 on the same curve:
     /// the hover open answers the user, so it can afford to be unhurried, while an
@@ -1962,6 +1978,7 @@ final class IslandPanel {
         // ignore the pointer that is still sitting where it was.
         hoverLatched = false
         cancelPending()
+        cancelDrop()
         stopHoverTimer()
         expandedState = false
         // An off-screen card holds no keyboard: a disabled island or a retired display hands the
@@ -1983,8 +2000,9 @@ final class IslandPanel {
     /// Open or close the card. `duration` is the alert's one-shot override; without
     /// it the file's own `animationDuration` is used, so hover's open and close are
     /// exactly what they were.
-    private func setExpanded(_ value: Bool, animated: Bool, duration: TimeInterval? = nil) {
+    private func setExpanded(_ value: Bool, animated: Bool, duration: TimeInterval? = nil, drop: Bool = false) {
         cancelPending()
+        cancelDrop()
         // Anything *else* opening the card supersedes a dismissal: an alert is new information the user
         // has not answered, not the hover machine re-opening what they closed.
         if value { hoverLatched = false }
@@ -2000,7 +2018,55 @@ final class IslandPanel {
         let metrics = currentMetrics()
         applyAppearance(expanded: value, metrics: metrics, animated: animated, duration: time)
         let target = frame(expanded: value, metrics: metrics)
-        setFrame(target, display: true, animated: animated, duration: time)
+        if value, drop, animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            startDrop(to: target)
+        } else {
+            setFrame(target, display: true, animated: animated, duration: time)
+        }
+    }
+
+    /// Begin the unprompted open's fall. The first frame is applied before the timer so the card never
+    /// flashes at its rest position on the way in.
+    private func startDrop(to target: NSRect) {
+        dropWork?.invalidate()
+        dropTarget = target
+        dropStarted = Date()
+        applyDropFrame(target.offsetBy(dx: 0, dy: target.height))
+        let step = Timer(timeInterval: islandDropStepInterval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in self.stepDrop() }
+        }
+        RunLoop.main.add(step, forMode: .common)
+        dropWork = step
+    }
+
+    private func stepDrop() {
+        guard let started = dropStarted else {
+            cancelDrop()
+            return
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        let offset = islandDropOffset(elapsed: elapsed, distance: dropTarget.height,
+                                      response: islandDropResponse, damping: islandDropDamping)
+        guard offset > 0, elapsed < islandDropMaximumSeconds else {
+            cancelDrop()
+            applyDropFrame(dropTarget)
+            return
+        }
+        applyDropFrame(dropTarget.offsetBy(dx: 0, dy: offset))
+    }
+
+    private func applyDropFrame(_ frame: NSRect) {
+        applyingDropFrame = true
+        setFrame(frame, display: true, animated: false)
+        applyingDropFrame = false
+    }
+
+    /// Stop the fall without touching the frame: the caller owns the frame it applies next.
+    private func cancelDrop() {
+        dropWork?.invalidate()
+        dropWork = nil
+        dropStarted = nil
     }
 
     /// The window is sized to its visible bounds, so the same frame change that
@@ -2072,6 +2138,9 @@ final class IslandPanel {
     /// the one case that leaves the stale animation alive.
     private func setFrame(_ target: NSRect, display: Bool, animated: Bool, duration: TimeInterval? = nil) {
         guard let panel else { return }
+        // A frame change that is not the drop's own ends the fall: the new owner's frame wins, and the
+        // sampler must not write an older position over it on its next step.
+        if !applyingDropFrame { cancelDrop() }
         if animated, panel.frame == target { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = animated ? (duration ?? animationDuration) : 0

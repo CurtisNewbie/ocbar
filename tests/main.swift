@@ -7,7 +7,10 @@ import Foundation
 // 2. the reminders a tick publishes (Models.swift's `reminderEvents`): which session each dismissal and
 //    transition is about, and the order they fire in;
 // 3. the bubble's card content (Models.swift's `bubbleLayout`): the text each surface shows and the
-//    height that follows from it.
+//    height that follows from it;
+// 4. the unprompted card's drop (Models.swift's `islandDropOffset`): where the frame starts, that it
+//    never passes below rest, and that each rebound is smaller until the envelope settles it.
+// The panel's sampler and the choice of which opens drop are not compiled here; see test.sh.
 
 var failures = 0
 var checks = 0
@@ -352,6 +355,49 @@ do {
           bubblePositions([.topCenter], islandEnabled: true) == [.bottomRight])
     check("island on with nothing checked falls back to the bottom right",
           bubblePositions([], islandEnabled: true) == [.bottomRight])
+}
+
+// Drop motion: the unprompted card's displacement above its rest frame, as the panel samples it
+// while the card falls in. Read as points, where 0 is the rest frame's top edge.
+do {
+    let response = 0.5
+    let damping = 0.45
+    let distance = 130.0
+    func offset(_ t: Double) -> Double {
+        Double(islandDropOffset(elapsed: t, distance: CGFloat(distance),
+                                response: response, damping: CGFloat(damping)))
+    }
+    check("the drop starts the full card height above rest", offset(0) == distance,
+          "got \(offset(0))")
+    for quarter in [1, 3, 5, 7] {
+        let contact = response / 4 * Double(quarter)
+        check("quarter period \(quarter) is a contact with the rest frame", abs(offset(contact)) < 0.01,
+              "got \(offset(contact))")
+    }
+    var lowest = distance
+    var t = 0.0
+    while t <= 2 {
+        lowest = min(lowest, offset(t))
+        t += 0.001
+    }
+    check("the card never passes below its rest frame", lowest >= 0, "lowest \(lowest)")
+    let firstRebound = offset(response / 2)
+    let secondRebound = offset(response)
+    let thirdRebound = offset(1.5 * response)
+    check("the card rebounds above rest after the fall", firstRebound > 0,
+          "got \(firstRebound)")
+    check("the rebounds' envelope shrinks",
+          thirdRebound > 0 && thirdRebound < secondRebound && secondRebound < firstRebound,
+          "first \(firstRebound), second \(secondRebound), third \(thirdRebound)")
+    check("the card is at rest by the end of the second response", offset(2 * response) == 0,
+          "got \(offset(2 * response))")
+    let halfCardPeak = islandDropOffset(elapsed: response / 2, distance: 65,
+                                        response: response, damping: damping)
+    check("the motion scales with the card's height, not an absolute value",
+          abs(halfCardPeak - firstRebound / 2) < 0.01,
+          "got \(halfCardPeak) against \(firstRebound / 2)")
+    check("a card with no height does not move",
+          islandDropOffset(elapsed: 0.1, distance: 0, response: response, damping: damping) == 0)
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
