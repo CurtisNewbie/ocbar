@@ -710,6 +710,14 @@ func islandDropOffset(elapsed: TimeInterval, distance: CGFloat, response: TimeIn
 /// sample would only snap it there.
 private let dropSettleFloor: CGFloat = 0.5
 
+/// The down-and-back of one hop at \`elapsed\` seconds: 0 at either end of the window and \`travel\` at
+/// its midpoint, 0 outside it.
+func islandHopOffset(elapsed: TimeInterval, hopDuration: TimeInterval, travel: CGFloat) -> CGFloat {
+    guard travel > 0, hopDuration > 0 else { return 0 }
+    guard elapsed > 0, elapsed < hopDuration else { return 0 }
+    return travel * CGFloat((1 - cos(2 * Double.pi * elapsed / hopDuration)) / 2)
+}
+
 struct SSEEvent {
     let type: String
     let data: String

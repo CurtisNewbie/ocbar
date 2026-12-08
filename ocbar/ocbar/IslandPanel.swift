@@ -843,6 +843,10 @@ final class IslandPanel {
         if questionBefore != nil, question == nil, expandedState {
             endQuestion()
         }
+        // The question had the card while the alert stood: with it gone, the alert's hop takes over again.
+        if questionBefore != nil, question == nil, alertArmed {
+            scheduleHop(after: islandHopPause)
+        }
         armQuestionTimer()
     }
 
@@ -954,7 +958,12 @@ final class IslandPanel {
         // Already open because the pointer is on it. The mark, the narrowed list and the timer are then the
         // whole alert: the frame has nowhere else to move, and replaying the open would restart the fade for
         // no reason.
-        guard !expandedState else { return }
+        guard !expandedState else {
+            // An alert can land on a card the pointer already had open: there is no entry to play, but the
+            // hop still belongs to the armed alert. It holds off while the pointer is inside the card.
+            scheduleHop(after: islandHopPause)
+            return
+        }
         setExpanded(true, animated: true, duration: alertExpandDuration, drop: true)
     }
 
@@ -1106,6 +1115,13 @@ final class IslandPanel {
     private var dropDistance: CGFloat = 0
     private var applyingDropFrame = false
 
+    /// The hop's own sampler and its state: one cycle at a time, re-armed while an alert is armed.
+    private var hopWork: DispatchWorkItem?
+    private var hopTimer: Timer?
+    private var hopStarted: Date?
+    private var hopTarget: NSRect = .zero
+    private var applyingHopFrame = false
+
     /// Whether an alert currently owns the card, read by the hover poll to know
     /// that the fold is not its to make.
     private var alertArmed: Bool { alert != nil }
@@ -1119,6 +1135,12 @@ final class IslandPanel {
     /// with none at all its envelope never reaches the floor, so the panel would keep sampling a card
     /// that never settles. Nothing calls the drop with zero damping today; this is the sampler's own stop.
     private let islandDropMaximumSeconds: TimeInterval = 2
+    /// The unprompted card's entry travel, and the hop that keeps an armed alert moving.
+    private let islandDropEntryTravel: CGFloat = 12
+    private let islandHopTravel: CGFloat = 10
+    private let islandHopDuration: TimeInterval = 0.28
+    private let islandHopCycle: TimeInterval = 0.8
+    private var islandHopPause: TimeInterval { islandHopCycle - islandHopDuration }
 
     /// An alert's open, one-shot. Shorter than the hover's 0.3 on the same curve:
     /// the hover open answers the user, so it can afford to be unhurried, while an
@@ -1987,6 +2009,7 @@ final class IslandPanel {
         hoverLatched = false
         cancelPending()
         cancelDrop()
+        cancelHop()
         stopHoverTimer()
         expandedState = false
         // An off-screen card holds no keyboard: a disabled island or a retired display hands the
@@ -2011,6 +2034,7 @@ final class IslandPanel {
     private func setExpanded(_ value: Bool, animated: Bool, duration: TimeInterval? = nil, drop: Bool = false) {
         cancelPending()
         cancelDrop()
+        cancelHop()
         // Anything *else* opening the card supersedes a dismissal: an alert is new information the user
         // has not answered, not the hover machine re-opening what they closed.
         if value { hoverLatched = false }
@@ -2026,7 +2050,7 @@ final class IslandPanel {
         let metrics = currentMetrics()
         applyAppearance(expanded: value, metrics: metrics, animated: animated, duration: time)
         let target = frame(expanded: value, metrics: metrics)
-        if value, drop, animated, !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        if value, drop, animated, !motionReduced {
             startDrop(to: target)
         } else {
             setFrame(target, display: true, animated: animated, duration: time)
@@ -2038,15 +2062,10 @@ final class IslandPanel {
     private func startDrop(to target: NSRect) {
         dropWork?.invalidate()
         dropTarget = target
-        dropDistance = target.height
+        dropDistance = min(target.height, islandDropEntryTravel)
         dropStarted = Date()
         applyDropFrame(target.offsetBy(dx: 0, dy: dropDistance))
-        let step = Timer(timeInterval: islandDropStepInterval, repeats: true) { [weak self] _ in
-            guard let self else { return }
-            Task { @MainActor in self.stepDrop() }
-        }
-        RunLoop.main.add(step, forMode: .common)
-        dropWork = step
+        dropWork = startFrameSampler { $0.stepDrop() }
     }
 
     private func stepDrop() {
@@ -2060,6 +2079,7 @@ final class IslandPanel {
         guard offset > 0, elapsed < islandDropMaximumSeconds else {
             cancelDrop()
             applyDropFrame(dropTarget)
+            scheduleHop(after: islandHopPause)
             return
         }
         applyDropFrame(dropTarget.offsetBy(dx: 0, dy: offset))
@@ -2076,6 +2096,92 @@ final class IslandPanel {
         dropWork?.invalidate()
         dropWork = nil
         dropStarted = nil
+    }
+
+    // MARK: - Hop
+
+    /// Re-arm the hop one cycle at a time. Only an armed alert's card hops, and only while it is the
+    /// card on screen: a question card outranks the alert and a folded or hidden card has nothing to
+    /// move. Every exit from the alert calls `cancelHop`.
+    private func scheduleHop(after delay: TimeInterval) {
+        guard hopAllowed else { return }
+        hopWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.beginHop() }
+        hopWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    /// One hop. The pointer's own rect is the rest frame, so a card hopping under a still pointer is
+    /// still "under" it: the cycle is skipped and the next one is booked, which keeps a click on a row
+    /// or `Hide` from landing on a moving window.
+    private func beginHop() {
+        hopWork = nil
+        guard hopAllowed, dropWork == nil, hopTimer == nil else { return }
+        let metrics = currentMetrics()
+        guard !hoverRect(metrics: metrics).contains(NSEvent.mouseLocation) else {
+            scheduleHop(after: islandHopCycle)
+            return
+        }
+        hopTarget = frame(expanded: true, metrics: metrics)
+        hopStarted = Date()
+        hopTimer = startFrameSampler { $0.stepHop() }
+    }
+
+    private func stepHop() {
+        guard let started = hopStarted else {
+            cancelHop()
+            return
+        }
+        // The hop's ground can vanish mid-cycle: Reduce Motion switched on, a question taking the card,
+        // or the alert ending. The sample that sees it puts the card back on its rest frame instead of
+        // finishing the cycle.
+        guard hopAllowed else {
+            cancelHop()
+            applyHopFrame(hopTarget)
+            return
+        }
+        let elapsed = Date().timeIntervalSince(started)
+        guard elapsed < islandHopDuration else {
+            cancelHop()
+            applyHopFrame(hopTarget)
+            scheduleHop(after: islandHopPause)
+            return
+        }
+        let offset = islandHopOffset(elapsed: elapsed, hopDuration: islandHopDuration, travel: islandHopTravel)
+        applyHopFrame(hopTarget.offsetBy(dx: 0, dy: -offset))
+    }
+
+    private func applyHopFrame(_ frame: NSRect) {
+        applyingHopFrame = true
+        setFrame(frame, display: true, animated: false)
+        applyingHopFrame = false
+    }
+
+    private func cancelHop() {
+        hopWork?.cancel()
+        hopWork = nil
+        hopTimer?.invalidate()
+        hopTimer = nil
+        hopStarted = nil
+    }
+
+    private var motionReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
+
+    /// Only an armed alert's own card hops; a question card outranks the alert, and a folded or hidden
+    /// card has nothing to move.
+    private var hopAllowed: Bool {
+        alertArmed && question == nil && expandedState && visible && !motionReduced
+    }
+
+    /// One sampler for every frame sequence this file drives: the timer's closure holds the panel
+    /// weakly, so the sampler retained by a property cannot keep the panel alive.
+    private func startFrameSampler(_ tick: @escaping @MainActor (IslandPanel) -> Void) -> Timer {
+        let timer = Timer(timeInterval: islandDropStepInterval, repeats: true) { [weak self] _ in
+            guard let self else { return }
+            Task { @MainActor in tick(self) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
     }
 
     /// The window is sized to its visible bounds, so the same frame change that
@@ -2149,7 +2255,10 @@ final class IslandPanel {
         guard let panel else { return }
         // A frame change that is not the drop's own ends the fall: the new owner's frame wins. A
         // content resize never reaches here during a drop — `resizeOpenCard` retargets it.
-        if !applyingDropFrame { cancelDrop() }
+        if !applyingDropFrame, !applyingHopFrame {
+            cancelDrop()
+            cancelHop()
+        }
         if animated, panel.frame == target { return }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = animated ? (duration ?? animationDuration) : 0
@@ -2491,6 +2600,14 @@ final class IslandPanel {
     /// the alert's own timer — so there is exactly one way an alert ends and no
     /// path that can leave a mark up or a timer primed after the fact.
     private func clearAlert() {
+        // A hop in flight owns the frame, so ending the alert mid-hop must put the card back on its
+        // rest frame: the card outlives the alert (the fold is the hover machine's), and a cancelled
+        // hop must not leave it sitting low.
+        let wasHopping = hopTimer != nil
+        cancelHop()
+        if wasHopping, expandedState {
+            applyHopFrame(frame(expanded: true, metrics: currentMetrics()))
+        }
         alertWork?.cancel()
         alertWork = nil
         alert = nil

@@ -9,8 +9,11 @@ import Foundation
 // 3. the bubble's card content (Models.swift's `bubbleLayout`): the text each surface shows and the
 //    height that follows from it;
 // 4. the unprompted card's drop (Models.swift's `islandDropOffset`): where the frame starts, that it
-//    never passes below rest, and that each rebound is smaller until the envelope settles it.
-// The panel's sampler and the choice of which opens drop are not compiled here; see test.sh.
+//    never passes below rest, and that each rebound is smaller until the envelope settles it;
+// 5. the alert card's hop (Models.swift's `islandHopOffset`): rest at both ends, the travel at the
+//    midpoint, and no displacement outside the hop window.
+// The panel's samplers, the entry clamp, the hop's pause and its stop paths are not compiled here; see
+// test.sh.
 
 var failures = 0
 var checks = 0
@@ -398,6 +401,36 @@ do {
           "got \(halfCardPeak) against \(firstRebound / 2)")
     check("a card with no height does not move",
           islandDropOffset(elapsed: 0.1, distance: 0, response: response, damping: damping) == 0)
+}
+
+// Hop motion: the downward displacement of one hop, out from rest and back, sampled by the panel
+// while an alert card keeps jumping. Read as points below the rest frame.
+do {
+    let hopDuration = 0.28
+    let travel = 10.0
+    func hop(_ t: Double, travel: Double = 10) -> Double {
+        Double(islandHopOffset(elapsed: t, hopDuration: hopDuration, travel: CGFloat(travel)))
+    }
+    check("a hop starts at the rest frame", hop(0) == 0, "got \(hop(0))")
+    check("a hop is fully down at its midpoint", abs(hop(hopDuration / 2) - travel) < 0.001,
+          "got \(hop(hopDuration / 2))")
+    check("a hop returns to rest by its end", hop(hopDuration) == 0, "got \(hop(hopDuration))")
+    check("outside the hop window the card is at rest",
+          hop(-0.01) == 0 && hop(hopDuration + 0.01) == 0 && hop(0.5) == 0)
+    var lowest = 0.0
+    var highest = 0.0
+    var t = 0.0
+    while t <= hopDuration {
+        lowest = min(lowest, hop(t))
+        highest = max(highest, hop(t))
+        t += 0.001
+    }
+    check("a hop never leaves the rest frame upward", lowest == 0, "lowest \(lowest)")
+    check("a hop never passes its travel", highest <= travel, "highest \(highest)")
+    check("the hop scales with its travel", hop(hopDuration / 2, travel: 20) == 20,
+          "got \(hop(hopDuration / 2, travel: 20))")
+    check("a hop with no travel does not move",
+          islandHopOffset(elapsed: hopDuration / 2, hopDuration: hopDuration, travel: 0) == 0)
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
