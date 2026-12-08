@@ -10,8 +10,9 @@ BIN="$TMP/tests"
 # shortcut: IslandPanel.swift is not compiled here, so resolveQuestion's call into islandQuestionHead,
 # the hidden release in pruneQuestionState, the panel's retractAlert session-id match and AppDelegate's
 # reminder wiring are untested. The drop's motion is pinned in islandDropOffset, but the panel is not:
-# which opens pass drop: true, the Reduce Motion bypass, the 60Hz sampler and every cancellation (a
-# fold, a hide, a resize) are untested here. StatusBubble.swift is not compiled either: `bubbleLayout` and
+# which opens pass drop: true, the Reduce Motion bypass, the 60Hz sampler, the retarget of a content
+# resize during the drop, and every cancellation (a fold, a hide) are untested here. StatusBubble.swift
+# is not compiled either: `bubbleLayout` and
 # `bubbleCardWidth` are pinned, but the card they size (one row with the body dropped, its constraints,
 # the panel height, and the title measurement that feeds the width) and the topCenter drop from the
 # island-on placement are not.

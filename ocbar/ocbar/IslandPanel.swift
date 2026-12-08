@@ -1101,6 +1101,9 @@ final class IslandPanel {
     private var dropWork: Timer?
     private var dropStarted: Date?
     private var dropTarget: NSRect = .zero
+    /// The distance the fall started with, held for the whole sequence: a content resize may move the
+    /// rest frame under it, and re-deriving the travel from the new height would jump the card.
+    private var dropDistance: CGFloat = 0
     private var applyingDropFrame = false
 
     /// Whether an alert currently owns the card, read by the hover poll to know
@@ -1665,7 +1668,12 @@ final class IslandPanel {
         // while this runs.
         card.bottomPadding = bottomPadding
         card.needsLayout = true
-        animateFrame(to: frame(expanded: true, metrics: metrics))
+        let target = frame(expanded: true, metrics: metrics)
+        if dropWork != nil {
+            dropTarget = target
+        } else {
+            animateFrame(to: target)
+        }
     }
 
     // MARK: - Content
@@ -2030,8 +2038,9 @@ final class IslandPanel {
     private func startDrop(to target: NSRect) {
         dropWork?.invalidate()
         dropTarget = target
+        dropDistance = target.height
         dropStarted = Date()
-        applyDropFrame(target.offsetBy(dx: 0, dy: target.height))
+        applyDropFrame(target.offsetBy(dx: 0, dy: dropDistance))
         let step = Timer(timeInterval: islandDropStepInterval, repeats: true) { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in self.stepDrop() }
@@ -2046,7 +2055,7 @@ final class IslandPanel {
             return
         }
         let elapsed = Date().timeIntervalSince(started)
-        let offset = islandDropOffset(elapsed: elapsed, distance: dropTarget.height,
+        let offset = islandDropOffset(elapsed: elapsed, distance: dropDistance,
                                       response: islandDropResponse, damping: islandDropDamping)
         guard offset > 0, elapsed < islandDropMaximumSeconds else {
             cancelDrop()
@@ -2138,8 +2147,8 @@ final class IslandPanel {
     /// the one case that leaves the stale animation alive.
     private func setFrame(_ target: NSRect, display: Bool, animated: Bool, duration: TimeInterval? = nil) {
         guard let panel else { return }
-        // A frame change that is not the drop's own ends the fall: the new owner's frame wins, and the
-        // sampler must not write an older position over it on its next step.
+        // A frame change that is not the drop's own ends the fall: the new owner's frame wins. A
+        // content resize never reaches here during a drop — `resizeOpenCard` retargets it.
         if !applyingDropFrame { cancelDrop() }
         if animated, panel.frame == target { return }
         NSAnimationContext.runAnimationGroup { ctx in
