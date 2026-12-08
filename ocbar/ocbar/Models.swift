@@ -545,6 +545,80 @@ func reminderEvents(
     return events
 }
 
+/// Where the bubble is placed on screens other than the one hosting the
+/// menubar icon (the anchor screen always anchors to the icon itself).
+enum BubblePosition: String, CaseIterable {
+    case topCenter
+    case topLeft
+    case topRight
+    case bottomLeft
+    case bottomRight
+
+    var displayName: String {
+        switch self {
+        case .topCenter: return "Top center"
+        case .topLeft: return "Top left"
+        case .topRight: return "Top right"
+        case .bottomLeft: return "Bottom left"
+        case .bottomRight: return "Bottom right"
+        }
+    }
+}
+
+/// Where a bubble may be placed. With the island on, top center is dropped — the pill sits there — and a
+/// configuration left with nothing falls back to the bottom-right corner rather than no bubble at all.
+func bubblePositions(_ configured: [BubblePosition], islandEnabled: Bool) -> [BubblePosition] {
+    guard islandEnabled else { return configured }
+    let placed = configured.filter { $0 != .topCenter }
+    return placed.isEmpty ? [.bottomRight] : placed
+}
+
+/// What the bubble's card shows, and how tall it is.
+///
+/// The card is drawn twice: two rows while the bubble is the reminder's own surface, one row (the icon
+/// tile and the project name) when the island is also on. The height is derived from the body rather
+/// than stored beside it, so a one-row card can never be built with two lines of text in it.
+struct BubbleLayout {
+    let title: String
+    let body: String?
+
+    var compact: Bool { body == nil }
+    var height: CGFloat { compact ? 44 : 64 }
+}
+
+func bubbleLayout(
+    projectName: String,
+    statusWord: String,
+    sessionTitle: String?,
+    showTitles: Bool,
+    islandEnabled: Bool
+) -> BubbleLayout {
+    // With the island also on, the bubble is a small marker beside the island card that opens on the
+    // same transition: the body is dropped on purpose, and the island card carries the detail.
+    if islandEnabled {
+        return BubbleLayout(title: projectName, body: nil)
+    }
+    let trimmed = (sessionTitle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    let body = (showTitles && !trimmed.isEmpty) ? trimmed : statusWord
+    return BubbleLayout(title: projectName, body: body)
+}
+
+/// Whether a card background reads dark, i.e. needs white ink. One threshold for the card's labels and
+/// its hairline edge, so the two never disagree about which way the card reads.
+func isDarkCard(_ color: NSColor) -> Bool {
+    let rgb = color.usingColorSpace(.deviceRGB) ?? color
+    let luminance = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
+    return luminance < 0.5
+}
+
+/// The bubble card's width. The full card is one size; the compact one hugs its title — the icon, the
+/// two gaps and the ✕ clearance plus the text — clamped between a readable floor and the full card's
+/// width, so a one-word project is not a sliver and a long one does not draw past its neighbour.
+func bubbleCardWidth(compact: Bool, titleWidth: CGFloat) -> CGFloat {
+    guard compact else { return 340 }
+    return min(340, max(160, 94 + titleWidth))
+}
+
 /// `5h36m` / `3h` / `12m` — the card's and the menu's one duration form.
 func durationText(minutes: Int) -> String {
     let h = minutes / 60

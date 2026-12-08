@@ -1,25 +1,5 @@
 import AppKit
 
-/// Where the bubble is placed on screens other than the one hosting the
-/// menubar icon (the anchor screen always anchors to the icon itself).
-enum BubblePosition: String, CaseIterable {
-    case topCenter
-    case topLeft
-    case topRight
-    case bottomLeft
-    case bottomRight
-
-    var displayName: String {
-        switch self {
-        case .topCenter: return "Top center"
-        case .topLeft: return "Top left"
-        case .topRight: return "Top right"
-        case .bottomLeft: return "Bottom left"
-        case .bottomRight: return "Bottom right"
-        }
-    }
-}
-
 /// Notification-style card shown near the ocbar menubar icon when a session
 /// changes status. Shown on every connected screen, since the menubar icon
 /// itself is only visible on whichever screen currently hosts the system menu bar.
@@ -27,6 +7,8 @@ class StatusBubble {
     private struct PanelKey: Hashable {
         let screen: ObjectIdentifier
         let position: BubblePosition?
+        /// One row instead of two: the body line is dropped while the island is also on.
+        let compact: Bool
     }
 
     private var panels: [PanelKey: NSPanel] = [:]
@@ -37,14 +19,18 @@ class StatusBubble {
     private var closeButtons: [PanelKey: CloseButton] = [:]
     private var dismissWork: DispatchWorkItem?
     private let bounceClearance: CGFloat = 6
+    /// The title's font, shared by the card that draws it and the measurement that sizes the card.
+    private let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
+    /// Padding lets the card pop/bounce inside the window without being clipped by the window's bounds.
+    private let cardPadding: CGFloat = 10
     /// Title of the project currently displayed, or nil when dismissed.
     private(set) var currentTitle: String?
     /// Invoked on bubble click, before the bubble dismisses.
     private var onClick: (@MainActor () -> Void)?
 
-    func show(anchor: NSView?, title: String, body: String, color: NSColor, symbol: String, background: NSColor, positions: [BubblePosition], seconds: TimeInterval, onClick: (@MainActor () -> Void)? = nil) {
+    func show(anchor: NSView?, layout: BubbleLayout, color: NSColor, symbol: String, background: NSColor, positions: [BubblePosition], seconds: TimeInterval, onClick: (@MainActor () -> Void)? = nil) {
         dismissWork?.cancel()
-        currentTitle = title
+        currentTitle = layout.title
         // Panels are reused across shows, so refresh the click handler each time.
         self.onClick = onClick
 
@@ -59,23 +45,38 @@ class StatusBubble {
 
         var activeKeys: Set<PanelKey> = []
 
+        let placedPositions = bubblePositions(positions, islandEnabled: anchor == nil)
+
+        // The compact card hugs its title, so its width depends on the words rather than on the key —
+        // measured once here, and applied to a panel that was built for an earlier title. A key encodes
+        // the form, never the width.
+        let titleWidth = ceil((layout.title as NSString).size(withAttributes: [.font: titleFont]).width)
+        let targetSize = NSSize(width: bubbleCardWidth(compact: layout.compact, titleWidth: titleWidth) + cardPadding * 2,
+                                height: layout.height + cardPadding * 2)
+
         for screen in screens {
             let screenId = ObjectIdentifier(screen)
             let isAnchorScreen = screen == anchorScreen && anchorFrame != nil
 
+            // The form is part of the key: a panel is built at one height, so the other form is a
+            // different panel rather than one resized in place.
             let keys: [PanelKey] = isAnchorScreen
-                ? [PanelKey(screen: screenId, position: nil)]
-                : positions.map { PanelKey(screen: screenId, position: $0) }
+                ? [PanelKey(screen: screenId, position: nil, compact: layout.compact)]
+                : placedPositions.map { PanelKey(screen: screenId, position: $0, compact: layout.compact) }
 
             for key in keys {
                 activeKeys.insert(key)
-                let panel = panels[key] ?? makePanel(for: key)
+                let panel = panels[key] ?? makePanel(for: key, size: targetSize)
                 guard let icon = icons[key], let titleLabel = titles[key], let bodyLabel = bodies[key], let bubble = bubbles[key] else { continue }
+                // A reused panel was built for the previous title's width.
+                if panel.contentView?.frame.size != targetSize {
+                    panel.setContentSize(targetSize)
+                }
                 icon.image = iconImage(symbol: symbol, color: color)
                 let (primary, secondary) = textColors(for: background)
-                titleLabel.stringValue = title
+                titleLabel.stringValue = layout.title
                 titleLabel.textColor = primary
-                bodyLabel.stringValue = body
+                bodyLabel.stringValue = layout.body ?? ""
                 bodyLabel.textColor = secondary
                 if let closeButton = closeButtons[key] {
                     closeButton.tintColor = secondary
@@ -194,9 +195,7 @@ class StatusBubble {
 
     /// Label colors that stay legible on the chosen card background.
     private func textColors(for background: NSColor) -> (primary: NSColor, secondary: NSColor) {
-        let rgb = background.usingColorSpace(.deviceRGB) ?? background
-        let luminance = 0.299 * rgb.redComponent + 0.587 * rgb.greenComponent + 0.114 * rgb.blueComponent
-        if luminance < 0.5 {
+        if isDarkCard(background) {
             return (.white, NSColor.white.withAlphaComponent(0.7))
         }
         return (NSColor.black.withAlphaComponent(0.85), NSColor.black.withAlphaComponent(0.55))
@@ -231,21 +230,16 @@ class StatusBubble {
         }
     }
 
-    private func makePanel(for key: PanelKey) -> NSPanel {
-        let cardWidth: CGFloat = 340
-        let cardHeight: CGFloat = 64
-        // Padding lets the card pop/bounce inside the window without being
-        // clipped by the window's bounds.
-        let padding: CGFloat = 10
+    private func makePanel(for key: PanelKey, size: NSSize) -> NSPanel {
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: cardWidth + padding * 2, height: cardHeight + padding * 2),
+            contentRect: NSRect(x: 0, y: 0, width: size.width, height: size.height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
         )
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.hasShadow = true
+        panel.hasShadow = false
         panel.level = .statusBar
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         panel.isMovable = false
@@ -254,7 +248,7 @@ class StatusBubble {
         panels[key] = panel
         guard let contentView = panel.contentView else { return panel }
 
-        let bubble = BubbleView(frame: contentView.bounds.insetBy(dx: padding, dy: padding))
+        let bubble = BubbleView(frame: contentView.bounds.insetBy(dx: cardPadding, dy: cardPadding))
         bubble.autoresizingMask = [.minXMargin, .maxXMargin, .minYMargin, .maxYMargin]
         bubble.onInteract = { [weak self] in
             self?.onClick?()
@@ -269,7 +263,7 @@ class StatusBubble {
         icons[key] = icon
 
         let titleLabel = NSTextField(labelWithString: "")
-        titleLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        titleLabel.font = titleFont
         titleLabel.textColor = .labelColor
         titleLabel.alignment = .left
         titleLabel.lineBreakMode = .byTruncatingTail
@@ -298,6 +292,27 @@ class StatusBubble {
         bubble.closeButton = closeButton
         bubble.addSubview(closeButton)
 
+        // The compact card is one row: the title sits on the icon's midline, and the body line is not
+        // laid out at all, so no text can draw outside the shorter card.
+        bodyLabel.isHidden = key.compact
+        let textConstraints: [NSLayoutConstraint]
+        if key.compact {
+            textConstraints = [
+                titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+                titleLabel.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -34),
+                titleLabel.centerYAnchor.constraint(equalTo: bubble.centerYAnchor)
+            ]
+        } else {
+            textConstraints = [
+                titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
+                titleLabel.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -34),
+                titleLabel.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 13),
+                bodyLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
+                bodyLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
+                bodyLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2)
+            ]
+        }
+
         NSLayoutConstraint.activate([
             icon.leadingAnchor.constraint(equalTo: bubble.leadingAnchor, constant: 14),
             icon.centerYAnchor.constraint(equalTo: bubble.centerYAnchor),
@@ -307,16 +322,8 @@ class StatusBubble {
             closeButton.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -8),
             closeButton.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 8),
             closeButton.widthAnchor.constraint(equalToConstant: 18),
-            closeButton.heightAnchor.constraint(equalToConstant: 18),
-
-            titleLabel.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 12),
-            titleLabel.trailingAnchor.constraint(equalTo: bubble.trailingAnchor, constant: -34),
-            titleLabel.topAnchor.constraint(equalTo: bubble.topAnchor, constant: 13),
-
-            bodyLabel.leadingAnchor.constraint(equalTo: titleLabel.leadingAnchor),
-            bodyLabel.trailingAnchor.constraint(equalTo: titleLabel.trailingAnchor),
-            bodyLabel.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 2)
-        ])
+            closeButton.heightAnchor.constraint(equalToConstant: 18)
+        ] + textConstraints)
         return panel
     }
 }
@@ -348,9 +355,6 @@ private class BubbleView: NSView {
         let path = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         background.withAlphaComponent(0.95).setFill()
         path.fill()
-        NSColor.separatorColor.withAlphaComponent(0.6).setStroke()
-        path.lineWidth = 1
-        path.stroke()
     }
 }
 

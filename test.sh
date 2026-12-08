@@ -9,7 +9,11 @@ BIN="$TMP/tests"
 
 # shortcut: IslandPanel.swift is not compiled here, so resolveQuestion's call into islandQuestionHead,
 # the hidden release in pruneQuestionState, the panel's retractAlert session-id match and AppDelegate's
-# reminder wiring are untested. Extend this list when a seam reaches into another file.
+# reminder wiring are untested. StatusBubble.swift is not compiled either: `bubbleLayout` and
+# `bubbleCardWidth` are pinned, but the card they size (one row with the body dropped, its constraints,
+# the panel height, and the title measurement that feeds the width) and the topCenter drop from the
+# island-on placement are not.
+# Extend this list when a seam reaches into another file.
 swiftc \
   -sdk "$SDK" \
   -target arm64-apple-macos13.0 \

@@ -1478,31 +1478,29 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         default:
             return
         }
-        let trimmedTitle = (title ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let body = (showSessionTitles && !trimmedTitle.isEmpty) ? trimmedTitle : statusWord
-        // Which surface carries the reminder is a chain, not two independent
-        // switches: the bubble when it is on, otherwise the island, otherwise
-        // nothing (the system notification from SessionMonitor still lands).
-        // The icon bounce exists only to draw the eye to the bubble, so with the
-        // bubble off it would point at nothing; gating it here keeps the two from
-        // ever disagreeing.
+        let layout = bubbleLayout(projectName: name, statusWord: statusWord,
+                                  sessionTitle: title, showTitles: showSessionTitles,
+                                  islandEnabled: islandEnabled)
+        // The two surfaces are independent: an enabled bubble shows its card, and an enabled island
+        // opens its card on every screen. Neither starves the other — the island used to be an `else`
+        // branch, so with both toggles on it never learned about a transition while the bubble did.
         if bubbleEnabled {
             bounceIcon()
             // **A hidden item is passed as no anchor, deliberately.** With the island on there is no icon to
             // hang the bubble under, and asking a hidden item's button for its window is asking for `nil` on
             // some macOS versions and for a rect that is not on screen on others — so the app says which
             // case it is instead: no anchor makes `StatusBubble` place the bubble at every configured
-            // position (default `topCenter`), i.e. under the island, on every screen.
-            bubble.show(anchor: statusItem.isVisible ? statusItem.button : nil, title: name, body: body, color: color, symbol: symbol, background: bubbleColor.color, positions: Array(bubblePositions), seconds: TimeInterval(bubbleSeconds)) { [weak self] in
+            // position minus `topCenter` (the island pill's spot), and `bubbleLayout` drops its body line
+            // in that same island-on state.
+            bubble.show(anchor: statusItem.isVisible ? statusItem.button : nil, layout: layout, color: color, symbol: symbol, background: bubbleColor.color, positions: Array(bubblePositions), seconds: TimeInterval(bubbleSeconds)) { [weak self] in
                 self?.monitor.focusSession(pid: pid)
             }
-        } else if islandEnabled {
-            // The island takes over: it opens itself on the transition and folds
-            // back after the same number of seconds the bubble would have stayed
-            // up, so the two surfaces read as one reminder at two durations. The
-            // island is a `@MainActor` type and this runs on the transition
-            // callback, so the push hops explicitly — the same shape as `render`'s
-            // island push.
+        }
+        if islandEnabled {
+            // Both surfaces announce. The island opens itself on the transition and folds back after the
+            // same number of seconds the bubble stays up, so the two read as one reminder at two
+            // durations — and every screen's island opens, because `IslandHost.alert` fans the push out
+            // to each panel. Not an `else`: with both toggles on the island must still expand.
             let kind: IslandAlertKind = status == .waiting ? .waiting : .ready
             let seconds = TimeInterval(bubbleSeconds)
             // The island arms on the **session id**, not the folder: two sessions can share a directory,

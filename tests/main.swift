@@ -1,10 +1,13 @@
+import AppKit
 import Foundation
 
 // The pure seams under the island's surfaces, in one runner:
 // 1. the head selection of the card's question queue (Models.swift's `islandQuestionHead`): rows in
 //    ranked order, arrival order within and across them, and the form the user hid;
 // 2. the reminders a tick publishes (Models.swift's `reminderEvents`): which session each dismissal and
-//    transition is about, and the order they fire in.
+//    transition is about, and the order they fire in;
+// 3. the bubble's card content (Models.swift's `bubbleLayout`): the text each surface shows and the
+//    height that follows from it.
 
 var failures = 0
 var checks = 0
@@ -264,6 +267,91 @@ do {
         sessions: [session("ses_a", .waiting), session("ses_b", .busy), session("ses_c", .error)]
     )
     check("a session whose status does not change publishes nothing", events.isEmpty, "got \(events)")
+}
+
+// MARK: - Bubble layout
+
+// The bubble is the primary surface only while the island is off. With the island also on the bubble is
+// the small marker beside it: the island's rows already name the session, so the card drops its body
+// line and shrinks to one row.
+
+do {
+    let layout = bubbleLayout(projectName: "acme", statusWord: "Needs input",
+                              sessionTitle: "Fix the parser", showTitles: true, islandEnabled: false)
+    check("bubble alone names the project", layout.title == "acme", "got \(layout.title)")
+    check("bubble alone shows the session title as its body", layout.body == "Fix the parser",
+          "got \(String(describing: layout.body))")
+    check("bubble alone keeps the two-line card", layout.height == 64, "got \(layout.height)")
+}
+
+do {
+    let layout = bubbleLayout(projectName: "acme", statusWord: "Ready",
+                              sessionTitle: nil, showTitles: true, islandEnabled: false)
+    check("bubble alone without a session title falls back to the status word",
+          layout.body == "Ready", "got \(String(describing: layout.body))")
+}
+
+do {
+    let layout = bubbleLayout(projectName: "acme", statusWord: "Ready",
+                              sessionTitle: "   ", showTitles: true, islandEnabled: false)
+    check("a blank session title falls back to the status word", layout.body == "Ready",
+          "got \(String(describing: layout.body))")
+}
+
+do {
+    let layout = bubbleLayout(projectName: "acme", statusWord: "Needs input",
+                              sessionTitle: "Fix the parser", showTitles: false, islandEnabled: false)
+    check("titles off keeps the status word", layout.body == "Needs input",
+          "got \(String(describing: layout.body))")
+}
+
+do {
+    let layout = bubbleLayout(projectName: "acme", statusWord: "Needs input",
+                              sessionTitle: "Fix the parser", showTitles: true, islandEnabled: true)
+    check("with the island also on the bubble still names the project", layout.title == "acme",
+          "got \(layout.title)")
+    check("with the island also on the bubble drops its body", layout.body == nil,
+          "got \(String(describing: layout.body))")
+    check("the dropped body shrinks the card to one row", layout.height == 44, "got \(layout.height)")
+}
+
+// The compact card hugs its title: the icon, both gaps and the ✕ clearance plus the text, clamped
+// between a readable floor and the full card's width.
+do {
+    check("the full card is one width", bubbleCardWidth(compact: false, titleWidth: 30) == 340,
+          "got \(bubbleCardWidth(compact: false, titleWidth: 30))")
+    check("a short title sits at the compact floor", bubbleCardWidth(compact: true, titleWidth: 30) == 160,
+          "got \(bubbleCardWidth(compact: true, titleWidth: 30))")
+    check("a compact title widens the card by the chrome",
+          bubbleCardWidth(compact: true, titleWidth: 120) == 214,
+          "got \(bubbleCardWidth(compact: true, titleWidth: 120))")
+    check("a long title stays at the full card's width",
+          bubbleCardWidth(compact: true, titleWidth: 400) == 340,
+          "got \(bubbleCardWidth(compact: true, titleWidth: 400))")
+}
+
+// One luminance rule for the card's ink: the label colors and the hairline edge must never disagree
+// about which way the card reads.
+do {
+    check("a near-black card reads dark", isDarkCard(NSColor(white: 0.12, alpha: 1)))
+    check("a white card reads light", !isDarkCard(.white))
+    check("a mid-light grey reads light",
+          !isDarkCard(NSColor(deviceRed: 0.6, green: 0.6, blue: 0.6, alpha: 1)))
+    check("a mid-dark grey reads dark",
+          isDarkCard(NSColor(deviceRed: 0.4, green: 0.4, blue: 0.4, alpha: 1)))
+}
+
+// Placement: the island owns top center, and a configuration left with nothing falls back to the
+// bottom-right corner rather than showing no bubble.
+do {
+    check("island off keeps every configured position",
+          bubblePositions([.topCenter], islandEnabled: false) == [.topCenter])
+    check("island on drops top center",
+          bubblePositions([.topCenter, .topLeft], islandEnabled: true) == [.topLeft])
+    check("island on with only top center checked falls back to the bottom right",
+          bubblePositions([.topCenter], islandEnabled: true) == [.bottomRight])
+    check("island on with nothing checked falls back to the bottom right",
+          bubblePositions([], islandEnabled: true) == [.bottomRight])
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
