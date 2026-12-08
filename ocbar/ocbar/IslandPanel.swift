@@ -210,9 +210,9 @@ private let islandHoverWashAlpha: CGFloat = 0.09
 ///  - **ground** at rest is `islandActionButtonRestingFillAlpha`, derived below;
 ///  - **hover** is the card's wash itself (`islandHoverWash…`): the same fill and geometry a session row
 ///    takes under the pointer, in the file's own micro duration;
-///  - **height** is not the button's at all: it is laid out at the card's own short-row height
-///    `summaryRowHeight` (the `+k more` footnote's 24) — the height of the footer it shares with the gear,
-///    so a control row and the fold's row sit on the same line of the card's rhythm;
+///  - **height** is not the button's at all: it is laid out at the footer's own `actionRowHeight` (20) —
+///    the control row it shares with the gear, deliberately **not** the folded `+k more` footnote's 14
+///    (that one is a footnote, and the footer follows it directly);
 ///  - **no pressed state, no border, no scale, no material, and no colour vocabulary**: a green/red/blue
 ///    palette ranks a decision against its alternatives, and this button is not a decision.
 ///
@@ -478,12 +478,15 @@ struct IslandListBudget {
     /// budget exists to prevent. The collapsed pill is not a list of these rows at all, so this is
     /// the expanded card's number (`IslandPanel.islandRowGap`) and only that.
     let rowGap: CGFloat
+    /// Height of the folded `+k more` tail — 14, the footnote's own 11pt line and half a point either
+    /// side, not a session row's and not the footer's.
     let summaryRowHeight: CGFloat
-    /// Height of the card's footer row — `summaryRowHeight`, because the gear makes it permanent. Chrome
-    /// like the folded summary, so it comes off the list budget the same way: a card always owes one row's
-    /// worth to its footer, and the gear (or an alert's `Hide` beside it) can never be pushed past the
-    /// bottom of the screen by a fold that was computed without it. It used to be 0 on a card with no
-    /// `Hide` button; that case is gone, and the budget now pays it always.
+    /// Height of the card's footer row — its own 20, because the gear makes it permanent. Chrome like the
+    /// folded summary, so it comes off the list budget the same way: a card always owes a control row to
+    /// its footer, and the gear (or an alert's `Hide` beside it) can never be pushed past the bottom of
+    /// the screen by a fold that was computed without it. A control row keeps a control's height — 20 is
+    /// where the gear's hover ground still clears its glyph — and the footnote above it does not borrow
+    /// it, which is what keeps `+k more` and the `Hide`/gear row close on an alert's one-row card.
     let actionRowHeight: CGFloat
     /// Content on the card that is not a session row and not the footer — today, the
     /// question block under the waiting row (below the `+k more` footnote). Chrome for the same reason the footer
@@ -800,7 +803,7 @@ final class IslandPanel {
         let questionBefore = question?.id
         let contentChanged = refoldCard()
         // The footer's controls after the fold: `Hide` and `Send` exist per the card's *state*, and the
-        // footer's height is the same 24 either way, so this is a layout question and not a height one.
+        // footer's height is the same 20 either way, so this is a layout question and not a height one.
         let actionRowChanged = syncActionRow()
         refreshCollapsed()
         // Re-applied on *every* tick, not only when the alert is armed or the rows
@@ -948,7 +951,7 @@ final class IslandPanel {
         // expansion is still fading in, so the two arrive together instead of one
         // after the other.
         applyAlertMark()
-        // The scoped list moves an open card's height (the footer's own 24 does not — it is always there),
+        // The scoped list moves an open card's height (the footer's own 20 does not — it is always there),
         // so this is one resize, top edge anchored, whenever either half changed. `chromeChanged` only ever
         // re-lays the footer's contents out.
         if chromeChanged || contentChanged { resizeOpenCard() }
@@ -1227,9 +1230,12 @@ final class IslandPanel {
     private func fakeNotchWidth(for screen: NSScreen) -> CGFloat {
         islandStandInCapsuleWidth(screenWidth: screen.frame.width)
     }
-    /// Height of the inert `+k more` row that closes a folded list. Shorter than
-    /// a session row on purpose: it is a footnote, not a session.
-    private let summaryRowHeight: CGFloat = 24
+    /// Height of the inert `+k more` row that closes a folded list: the card's secondary line (11pt) and
+    /// half a point either side. It is a footnote, not a session row: it hugs the list it closes, and
+    /// the footer's control row (20) follows it directly. A taller footnote — a session row's 30, or the
+    /// footer's own height — reads as a second block under the list, which the alert card (one scoped
+    /// row, then the fold) showed most plainly.
+    private let summaryRowHeight: CGFloat = 14
     /// Share of the target screen's *usable* height the expanded list may take.
     /// The card is a glance, not a pane: 0.4 leaves 60% of the screen clear and,
     /// on the built-in display, holds the whole list in the common case and
@@ -1468,6 +1474,7 @@ final class IslandPanel {
         card.rowHeightPerExtraLine = islandRowHeightPerExtraLine
         card.rowInset = rowInset
         card.summaryRowHeight = summaryRowHeight
+        card.actionRowHeight = actionRowHeight
         card.bottomPadding = bottomPadding
         // The footer's gear — the one control on every card, alert or not. Answered one layer up, by the
         // app delegate, which owns the single menu; **nothing is folded here**, because the menu being about
@@ -1610,13 +1617,14 @@ final class IslandPanel {
             - (tail ? summaryRowHeight : 0) - actionRowHeight - bottomPadding)
     }
 
-    /// Height of the card's footer row: the card's own short-row height, `summaryRowHeight` — the same 24
-    /// the folded `+k more` row uses — and now **always**, because the footer is always there. It carries
-    /// the settings gear on every card and `Hide` joins it only while an alert is armed, so the row is
-    /// chrome every budget pays rather than a row an alert adds. It is a row *of this card*, so it takes the
-    /// card's rhythm rather than a height of its own, and the panel's copy and the card's
-    /// (`IslandCardView.actionRowHeight`) come from that one number.
-    private var actionRowHeight: CGFloat { summaryRowHeight }
+    /// Height of the card's footer row: its own **20**, and **always**, because the footer is always
+    /// there. It carries the settings gear on every card and `Hide` joins it only while an alert is
+    /// armed, so the row is chrome every budget pays rather than a row an alert adds. A control row
+    /// keeps a control's height — at 20 the gear's hover ground (20 − 2·2 = 16) still clears its 15pt
+    /// glyph box, half a point either side, and below it the row would close on the controls — and it
+    /// is not borrowed from `summaryRowHeight`, because the footnote above it is thinner. The card's
+    /// own `actionRowHeight` is set from this number (`makePanel`).
+    private let actionRowHeight: CGFloat = 20
 
     /// Add or remove the alert's `Hide` button **in the card's footer**, and report whether the chrome
     /// changed.
@@ -1695,7 +1703,7 @@ final class IslandPanel {
 
     /// Resize an open card to its current height, top edge anchored, without touching hover state. One
     /// thing changes that height now: the fold — a row count moving, or the empty line standing in for a
-    /// list that has gone. The footer's 24 is in every card and the `Hide` button rides inside it, so an
+    /// list that has gone. The footer's 20 is in every card and the `Hide` button rides inside it, so an
     /// alert adds and removes nothing that this has to pay for.
     private func resizeOpenCard() {
         guard visible, expandedState, let card else { return }
@@ -2843,9 +2851,10 @@ private final class IslandCardView: NSView {
     var rowHeightPerExtraLine: CGFloat = 14 {
         didSet { if rowHeightPerExtraLine != oldValue { needsLayout = true } }
     }
-    /// Height of the summary row. The panel and the card share the number so the
-    /// window frame and this layout cannot drift.
-    var summaryRowHeight: CGFloat = 24 {
+    /// Height of the folded `+k more` tail: 14, the footnote's own line and half a point either side. The
+    /// panel and the card share the number so the window frame and this layout cannot drift, and the
+    /// footer below it keeps its own `actionRowHeight`.
+    var summaryRowHeight: CGFloat = 14 {
         didSet { if summaryRowHeight != oldValue { needsLayout = true } }
     }
     var rowInset: CGFloat = 8
@@ -2920,11 +2929,13 @@ private final class IslandCardView: NSView {
         return total + bottomPadding
     }
 
-    /// Height of the card's footer row: **always** the card's short-row height, the same 24 the `+k more`
-    /// footnote is laid out at. It used to exist only while the alert's `Hide` button did; the gear makes it
-    /// permanent, so the number no longer depends on `actionButton` at all — and the panel budgets for it from
-    /// the same constant (`IslandPanel.actionRowHeight`).
-    private var actionRowHeight: CGFloat { summaryRowHeight }
+    /// Height of the card's footer row: **always** its own 20, and no longer the `+k more` footnote's
+    /// height. It used to exist only while the alert's `Hide` button did; the gear makes it permanent, so
+    /// the number no longer depends on `actionButton` at all — the panel injects it from the same
+    /// constant (`IslandPanel.actionRowHeight`).
+    var actionRowHeight: CGFloat = 20 {
+        didSet { if actionRowHeight != oldValue { needsLayout = true } }
+    }
 
     // Anything not claimed by a row or a control is inert: the surface is hover-only, with no click to
     // open or fold it.
@@ -2946,7 +2957,7 @@ private final class IslandCardView: NSView {
         // so the gear's frame can lie inside the collapsed bounds. It is alpha 0 there because every fold goes
         // through `applyAppearance` with the gear in `contentViews`, and this gate is what turns that into "the
         // click lands on the inert blank card". A collapsed gear that kept its alpha would be a dead
-        // 31 × 24 hole in the island.
+        // 31 × 20 hole in the island.
         if settingsButton.alphaValue > 0.5, settingsButton.frame.contains(local) {
             return settingsButton
         }
@@ -3016,7 +3027,7 @@ private final class IslandCardView: NSView {
         //
         // **The gear is the fixed point in it**: measured from the card's trailing inset, so it sits at the
         // same x on a hover card, an alert card and an empty one, and `Hide` arriving beside it moves nothing
-        // to its right. The footer's height is the card's short row in both states.
+        // to its right. The footer's height is its own `actionRowHeight` in both states.
         let footerY = y
         settingsButton.frame = NSRect(
             x: bounds.width - inset - IslandCardGearButton.width,
@@ -5271,8 +5282,8 @@ private final class IslandRowView: NSView {
 /// hover is the card's row wash. (The bubble's corner ✕ does add a pointing hand; that is that
 /// surface's idiom, and this button is not a link to anything.)
 ///
-/// Its width is `width`; its height is the card's, not its own — the card lays it out at
-/// `summaryRowHeight`, so the footer cannot be one height for the budget and another on screen.
+/// Its width is `width`; its height is the card's, not its own — the card lays it out at the footer's
+/// `actionRowHeight`, so the footer cannot be one height for the budget and another on screen.
 private final class IslandCardButton: NSView {
 
     /// Clicked. Answered by the *host*, with the same dismissal a row click uses and without the focus
@@ -5289,7 +5300,7 @@ private final class IslandCardButton: NSView {
     /// points inside the frame and clips at the edge, so a frame at the advance shaves the trailing `e`
     /// (measured: `Hide` at 11pt needs 28.181 where the advance is 24.500).
     ///
-    /// No height here: the card lays the button out at the footer's `summaryRowHeight`.
+    /// No height here: the card lays the button out at the footer's `actionRowHeight`.
     static func width(for label: String) -> CGFloat {
         let reference = NSTextField(labelWithString: label)
         reference.font = font
@@ -5455,8 +5466,8 @@ private final class IslandCardGearButton: NSView {
 
     /// The gear's width: the **measured** glyph box plus the card's own 8pt either side — the same derivation
     /// `IslandCardButton.width` uses for its label, and for the same reason (a frame at a bare advance clips
-    /// the glyph). Measured, not assumed: `gearshape.fill` at 12pt is a 15pt box, so the hit target is 31 × 24
-    /// — comfortably larger than the 24pt row it stands in, while its ink stays at a session row's disc size.
+    /// the glyph). Measured, not assumed: `gearshape.fill` at 12pt is a 15pt box, so the hit target is 31 × 20
+    /// — the footer row's full height, while its ink stays at a session row's disc size.
     ///
     /// The fallback is a row glyph's box rather than zero: a missing symbol must not leave the footer's only
     /// permanent control a narrow hole with nothing in it.
