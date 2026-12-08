@@ -1695,6 +1695,10 @@ final class IslandPanel {
         let target = frame(expanded: true, metrics: metrics)
         if dropWork != nil {
             dropTarget = target
+        } else if hopWork != nil || hopTimer != nil {
+            // The hop owns the frame while it runs: the card's own rows landing must not cancel it,
+            // exactly as they no longer cancel the entry.
+            hopTarget = target
         } else {
             animateFrame(to: target)
         }
