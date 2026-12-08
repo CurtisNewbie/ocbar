@@ -1142,12 +1142,11 @@ final class IslandPanel {
     private let islandDropMaximumSeconds: TimeInterval = 2
     /// The unprompted card's entry travel, and the hop that keeps an armed alert moving.
     private let islandDropEntryTravel: CGFloat = 12
-    private let islandHopTravel: CGFloat = 10
+    /// One burst is one hop per entry, each shorter than the last: 8, 6, 4 points.
+    private let islandHopTravels: [CGFloat] = [8, 6, 4]
     private let islandHopDuration: TimeInterval = 0.14
-    private let islandHopBurst = 3
     private let islandHopPause: TimeInterval = 1.0
-    /// Each hop in a burst carries a little less than the one before it: 10, 8, 6.4.
-    private let islandHopDecay: CGFloat = 0.8
+    private var islandHopBurst: Int { islandHopTravels.count }
 
     /// An alert's open, one-shot. Shorter than the hover's 0.3 on the same curve:
     /// the hover open answers the user, so it can afford to be unhurried, while an
@@ -2140,7 +2139,7 @@ final class IslandPanel {
             return
         }
         if hopsRemaining == 0 { hopsRemaining = 1 }
-        hopTravel = islandHopTravel * pow(islandHopDecay, CGFloat(hopBurstIndex))
+        hopTravel = islandHopTravels[min(hopBurstIndex, islandHopTravels.count - 1)]
         hopTarget = frame(expanded: true, metrics: metrics)
         hopStarted = Date()
         hopTimer = startFrameSampler { $0.stepHop() }
