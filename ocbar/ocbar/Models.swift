@@ -718,6 +718,21 @@ func islandHopOffset(elapsed: TimeInterval, hopDuration: TimeInterval, travel: C
     return travel * CGFloat((1 - cos(2 * Double.pi * elapsed / hopDuration)) / 2)
 }
 
+/// One hop's duration. Faster than the entry drop on purpose: the hop repeats, so at the drop's pace
+/// it would read as a sway rather than a nudge.
+let islandHopDuration: TimeInterval = 0.09
+
+/// How long the pointer must rest inside the card before an armed alert stops hopping. Below it a
+/// pointer only grazing the card would kill the motion, which is why the rule is not "inside at all".
+let islandHopHoverDwell: TimeInterval = 0.3
+
+/// Whether a pointer that has rested inside the card for `insideSeconds` silences the hop. Nil means
+/// the pointer is not inside; anything under the dwell is a graze and leaves the motion alone.
+func islandHopStopsOnHover(insideSeconds: TimeInterval?) -> Bool {
+    guard let insideSeconds else { return false }
+    return insideSeconds >= islandHopHoverDwell
+}
+
 struct SSEEvent {
     let type: String
     let data: String

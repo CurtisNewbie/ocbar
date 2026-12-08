@@ -922,6 +922,11 @@ final class IslandPanel {
     func alert(sessionID: String, kind: IslandAlertKind, pid: Int32?, seconds: TimeInterval) {
         alert = ActiveAlert(sessionID: sessionID, kind: kind, pid: pid)
         alertGeneration += 1
+        // Arming is new information, so it lifts a silence the pointer earned on the previous alert —
+        // including a re-arm on the same session. Guarding this on "a different session" was the
+        // alternative, and it leaves a card that was ever hovered permanently still.
+        hopSilenced = false
+        hoverInsideSince = nil
         // The alert takes over **both** directions of the hover machine, a fold
         // already booked included. `scheduleCollapse` only refuses to *schedule* a
         // fold while an alert is armed, so a 0.35s deadline created a moment before
@@ -1126,6 +1131,13 @@ final class IslandPanel {
     private var hopTravel: CGFloat = 0
     private var hopTarget: NSRect = .zero
     private var applyingHopFrame = false
+    /// Whether this alert's hop is over for good: the pointer rested inside the card for the dwell, so
+    /// the motion stops for that alert and only a newly armed one lifts it. Letting the pointer leaving
+    /// resume it was the alternative, and it restarts the motion under the hand that just stopped it.
+    private var hopSilenced = false
+    /// When the pointer entered the card, which is the dwell `hopSilenced` is timed against. Cleared on
+    /// the first poll that sees the pointer outside; nil means it is not inside.
+    private var hoverInsideSince: Date?
 
     /// Whether an alert currently owns the card, read by the hover poll to know
     /// that the fold is not its to make.
@@ -1142,9 +1154,9 @@ final class IslandPanel {
     private let islandDropMaximumSeconds: TimeInterval = 2
     /// The unprompted card's entry travel, and the hop that keeps an armed alert moving.
     private let islandDropEntryTravel: CGFloat = 12
-    /// One burst is one hop per entry, each shorter than the last: 8, 6, 4 points.
+    /// One burst is one hop per entry, each shorter than the last: 8, 6, 4 points. One hop's duration is
+    /// Models' `islandHopDuration`, shared with the tests.
     private let islandHopTravels: [CGFloat] = [8, 6, 4]
-    private let islandHopDuration: TimeInterval = 0.14
     private let islandHopPause: TimeInterval = 1.0
     private var islandHopBurst: Int { islandHopTravels.count }
 
@@ -2049,6 +2061,9 @@ final class IslandPanel {
         // has not answered, not the hover machine re-opening what they closed.
         if value { hoverLatched = false }
         expandedState = value
+        // The dwell is timed against the rect `evaluateHover` sees, and that is the pill plus slack while
+        // folded: a pointer parked there must not carry its time onto the open card.
+        if value { hoverInsideSince = nil }
         let time = duration ?? animationDuration
         // A fold ends the card's one keyboard moment wherever it came from (the deadline, `Hide`,
         // the menubar); the terminal gets its typing back here rather than on the next tick.
@@ -2194,11 +2209,34 @@ final class IslandPanel {
         hopBurstIndex = 0
     }
 
+    /// The pointer has rested on the card, so this alert's hop is over: the booked burst is dropped and
+    /// an in-flight hop's frame goes back to rest (`stopHopAtRest`). Nothing re-books it — only a newly
+    /// armed alert lifts `hopSilenced`.
+    private func silenceHop() {
+        guard !hopSilenced else { return }
+        hopSilenced = true
+        stopHopAtRest()
+    }
+
+    /// Leave the card on its rest frame. Only a sampler that was actually running owns the frame — a
+    /// booked burst that never began left the card at rest already — and the card outlives the hop, so a
+    /// cancelled one must not leave it sitting low.
+    private func stopHopAtRest() {
+        let wasHopping = hopTimer != nil
+        cancelHop()
+        if wasHopping, expandedState {
+            applyHopFrame(frame(expanded: true, metrics: currentMetrics()))
+        }
+    }
+
     private var motionReduced: Bool { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion }
 
     /// Only an armed alert's own card hops; a question card outranks the alert, and a folded or hidden
-    /// card has nothing to move.
-    private var hopAllowed: Bool {
+    /// card has nothing to move. A card the pointer rested on adds its own stop (`hopSilenced`).
+    private var hopAllowed: Bool { hopEligible && !hopSilenced }
+
+    /// Whether the card is one a hop could belong to at all.
+    private var hopEligible: Bool {
         alertArmed && question == nil && expandedState && visible && !motionReduced
     }
 
@@ -2314,6 +2352,19 @@ final class IslandPanel {
     private func evaluateHover() {
         guard visible else { return }
         let inside = hoverRect(metrics: currentMetrics()).contains(NSEvent.mouseLocation)
+        // **The dwell is measured here and nowhere else**, because this poll is the only thing that sees
+        // the pointer move. Where it lands is a stop for the alert's hop (`silenceHop`); a pointer that
+        // grazes the card for less than `islandHopHoverDwell` is not a decision and leaves the motion up.
+        let now = Date()
+        if inside {
+            let since = hoverInsideSince ?? now
+            hoverInsideSince = since
+            if hopEligible, islandHopStopsOnHover(insideSeconds: now.timeIntervalSince(since)) {
+                silenceHop()
+            }
+        } else {
+            hoverInsideSince = nil
+        }
         // **The latch, and the only place it can be released.** A dismissal leaves the pointer inside
         // the island — that is where a row is — so with no latch the poll would call `scheduleExpand`
         // on its very next tick and the card the user just dismissed would be back 0.35s later. The
@@ -2630,13 +2681,8 @@ final class IslandPanel {
     /// path that can leave a mark up or a timer primed after the fact.
     private func clearAlert() {
         // A hop in flight owns the frame, so ending the alert mid-hop must put the card back on its
-        // rest frame: the card outlives the alert (the fold is the hover machine's), and a cancelled
-        // hop must not leave it sitting low.
-        let wasHopping = hopTimer != nil
-        cancelHop()
-        if wasHopping, expandedState {
-            applyHopFrame(frame(expanded: true, metrics: currentMetrics()))
-        }
+        // rest frame: the card outlives the alert (the fold is the hover machine's).
+        stopHopAtRest()
         alertWork?.cancel()
         alertWork = nil
         alert = nil

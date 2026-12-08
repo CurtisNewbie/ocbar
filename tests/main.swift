@@ -11,7 +11,8 @@ import Foundation
 // 4. the unprompted card's drop (Models.swift's `islandDropOffset`): where the frame starts, that it
 //    never passes below rest, and that each rebound is smaller until the envelope settles it;
 // 5. the alert card's hop (Models.swift's `islandHopOffset`): rest at both ends, the travel at the
-//    midpoint, and no displacement outside the hop window.
+//    midpoint, and no displacement outside the hop window; plus the pointer dwell that silences it
+//    (`islandHopStopsOnHover`) and the hop's duration.
 // The panel's samplers, the entry clamp, the hop's pause and its stop paths are not compiled here; see
 // test.sh.
 
@@ -431,6 +432,17 @@ do {
           "got \(hop(hopDuration / 2, travel: 20))")
     check("a hop with no travel does not move",
           islandHopOffset(elapsed: hopDuration / 2, hopDuration: hopDuration, travel: 0) == 0)
+}
+
+// The pointer dwell that silences an armed alert's hop, and the hop's per-hop duration.
+do {
+    check("a pointer that never rested silences nothing",
+          !islandHopStopsOnHover(insideSeconds: nil))
+    check("a grazing pointer silences nothing",
+          !islandHopStopsOnHover(insideSeconds: 0.29))
+    check("a pointer that rested for the dwell silences the hop",
+          islandHopStopsOnHover(insideSeconds: 0.3))
+    check("one hop lasts 0.09s", islandHopDuration == 0.09, "got \(islandHopDuration)")
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
