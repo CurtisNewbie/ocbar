@@ -1532,9 +1532,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private func dismissReminders(_ reminder: SessionReminder) {
         bubble.dismiss(ifShowing: displayName(for: reminder.projectDir))
         Task { @MainActor [island] in island?.dismissAlert(sessionID: reminder.sessionID) }
-        // The alert this host was resolved for is over, so no activation may shorten a later one
-        // by it.
-        resetAlertFocus()
+        // Only this announcement's tracker is over: a dismissal for another session must not stop
+        // the watcher or forget the host of an alert that is still up.
+        if reminder.sessionID == alertSessionID { resetAlertFocus() }
     }
 
     private func bounceIcon() {

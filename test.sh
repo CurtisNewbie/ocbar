@@ -22,9 +22,9 @@ BIN="$TMP/tests"
 # processTable, tmuxPaneState and paneShows (the pane-vs-binding lookup, the socket plumbing, the
 # tmux-only gate, the one-spawn reveal query), the panel's shortenAlert and armAlert deadline
 # re-arm, StatusBubble.shorten, and AppDelegate's trackAlertHost, terminalActivated,
-# cutAlertHolds and the reveal watcher (the arm-then-resolve order, the stale token, the
-# per-announcement scoping, frontmost-gated polling and its stop conditions) are not compiled
-# here. Only terminalHostAppPID, tmuxPaneShows, terminalHostAppForFold and shortenedHold are pinned.
+# cutAlertHolds, the reveal watcher and dismissReminders' per-session reset (the arm-then-resolve
+# order, the stale token, the per-announcement scoping, frontmost-gated polling and its stop
+# conditions) are not compiled here. Only terminalHostAppPID, tmuxPaneShows, terminalHostAppForFold and shortenedHold are pinned.
 # Extend this list when a seam reaches into another file.
 swiftc \
   -sdk "$SDK" \
