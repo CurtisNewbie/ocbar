@@ -25,9 +25,6 @@ func menubarTitleShape(sessionCount: Int, projectsShown: Int, islandEnabled: Boo
     return sessionCount <= projectsShown ? .named : .folded
 }
 
-/// VoiceOver summary for the glyph + count vocabulary ("2 busy, 1 waiting"),
-/// ordered most urgent first. Shared by `aggregateTitle` and the plain "ocbar"
-/// title, which drops the visible counts but must keep the spoken state.
 func aggregateSummary(statuses: [String]) -> String {
     var parts: [String] = []
     for status in ["error", "busy", "waiting", "idle"] {
@@ -42,11 +39,6 @@ func aggregateSummary(statuses: [String]) -> String {
 class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlayerDelegate {
     private var statusItem: NSStatusItem!
     private var monitor: SessionMonitor!
-    /// The point size the status glyphs — and therefore the running mark standing among them — are drawn
-    /// at in the menubar title and in the dropdown rows. Named because the mark's canvas and its outer
-    /// diameter are both measured from the check-circle at exactly this size
-    /// (`IslandRing.image(pointSize:angle:)`): a "tidier" number here would silently resize the mark
-    /// relative to the discs beside it.
     private let titleMarkPointSize: CGFloat = 11
     private let menuMarkPointSize: CGFloat = 13
     private var menu: NSMenu!
@@ -56,11 +48,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private var bubble: StatusBubble!
     private var island: IslandHost!
     private var runningMarkTimer: Timer?
-    /// The menubar's running mark's current angle. Advances from the clock (see `tickRunningMark`) and is
-    /// held at `IslandRing.restingAngle` whenever the mark may not turn.
     private var runningMarkAngle: CGFloat = IslandRing.restingAngle
-    /// Reduce Motion changes have to reach the menubar's mark without waiting for the next poll tick:
-    /// turning it on stops the rotation at the resting angle, and turning it off starts it again.
     private var reduceMotionObserver: NSObjectProtocol?
     private var busyMenuItems: [NSMenuItem] = []
     private var busyTitleAttachments: [NSTextAttachment] = []
@@ -75,9 +63,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private let bubbleEnabledKey = "ocbar.bubble"
     private let alertSoundKey = "ocbar.alertSound"
     private let islandEnabledKey = "ocbar.island"
-    /// The question card, and the unprompted open it does. **On by default** — the surface that knows a
-    /// session is blocked exists to be answered — and read at use time, so the toggle applies on the
-    /// next render. Off, the waiting state and the "Question pending" notification are untouched.
     private let questionsKey = "ocbar.questions"
     private let defaultBubbleSeconds = 10
     private let contextUsageKey = "ocbar.contextUsage"
@@ -85,24 +70,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private let contextUsageWarnKey = "ocbar.contextUsageWarn"
     private let contextUsageCriticalKey = "ocbar.contextUsageCritical"
     private let promptCacheKey = "ocbar.promptCache"
-    /// The collapsed pill's server-CPU readout. `serviceCPU` names **whose** CPU it is — the server
-    /// tree, not the machine — and whether it is drawn at all; the value handed over is always that
-    /// tree's share of **one core** (`AppState.serviceCPU`), and *which* unit it is drawn in is the
-    /// other half of this setting (`CPUUnit`, under its own key, `ocbar.cpuUnit`). One key per
-    /// question, because switching the unit must not reset the gate or the sampling.
     private let serviceCPUKey = "ocbar.serviceCPU"
     private let defaultContextUsageWarn = 200_000
     private let defaultContextUsageCritical = 300_000
-    /// One shared list of absolute token counts (0.2M…0.9M) for both thresholds.
     private static let contextBandOptions = stride(from: 200_000, through: 900_000, by: 100_000).map { $0 }
 
-    /// Width of the status-glyph slot a session menu row uses, measured from the
-    /// same symbols/config `sessionItem` draws them with. The detail row mirrors
-    /// this width so AppKit lays its text out under the session name.
-    ///
-    /// A running row's slot is the *mark's* canvas (`IslandRing.canvasSize`), which is the
-    /// check-circle's image box at this point size — so it is already one of the widths measured here
-    /// and needs no entry of its own. (It used to need one, for the wedge spinner's canvas.)
     private static let sessionMenuImageWidth: CGFloat = {
         let cfg = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         let symbols = ["questionmark.circle.fill",
@@ -114,8 +86,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return widths.max() ?? 16
     }()
     private static let sessionMenuImageHeight: CGFloat = 16
-    /// Extra leading inset (pt) added to the detail row's badge; bump to nudge
-    /// the detail text further right if the alignment needs fine-tuning.
     private static let contextDetailExtraInset: CGFloat = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -130,17 +100,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             self?.render(state)
         }
         bubble = StatusBubble()
-        // One island per attached screen; the host owns the set and fans the
-        // same rows out to all of them.
         island = IslandHost()
         island.onSelectSession = { [weak self] pid in
             self?.monitor.focusSession(pid: pid)
         }
-        // With the island on, the menubar item is hidden (`render`), so the card's gear is the way into
-        // the dropdown: the same `menu` the status item would have shown, popped up at the pointer.
         island.onSettingsRequested = { [weak self] in self?.showMenuFromIsland() }
-        // One form's whole answer set, from whichever screen's card pressed Send: the monitor owns
-        // the write, its auth and the form's lifetime.
         island.onReplyQuestion = { [weak self] question, answers in
             self?.monitor.reply(to: question, answers: answers)
         }
@@ -152,10 +116,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
 
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
-        // Reduce Motion reaches the menubar's running mark for the first time: the island's ring
-        // re-reads the setting on this same notification, so the menubar's mark follows it — off stops
-        // the rotation and paints the mark still, on starts it turning again. `queue: .main`, so this
-        // is the main thread, where `updateRunningMark` and the status item belong.
         reduceMotionObserver = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification,
             object: nil,
@@ -169,28 +129,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
 
     private func render(_ state: AppState, forceMenuRefresh: Bool = false) {
         currentState = state
-        // **The menubar item exists only while the island is off.** Strictly: with the island on, the
-        // island is the app's only surface and its card's gear drops this same `menu` (see
-        // `showMenuFromIsland`), so there is nothing for the item to add — and no session-count
-        // condition, because the island itself stays up with zero sessions, which is where settings
-        // and Quit stay reachable. Every path that can change the toggle (`islandToggled`, launch,
-        // each poll tick) runs through this method, so the visibility is decided here and nowhere
-        // else. It is set before `updateButton`, which skips its (now invisible) work while hidden.
         statusItem.isVisible = !islandEnabled
-        // `updateRunningMark` first: it owns the running mark's angle (it holds it at the resting angle
-        // when Reduce Motion forbids turning it), and `updateButton` below renders that angle into the
-        // title. Swapping the two would draw one frame at a stale angle on the tick Reduce Motion
-        // changes — the observer catches it immediately, but the poll tick should not need catching.
         updateRunningMark()
         updateButton(for: state)
-        // `render` is nonisolated but is only ever invoked on the main thread
-        // (AppKit callbacks + the monitor's main-actor poll); the island is a
-        // @MainActor type, so hop its push onto the main actor explicitly.
         let islandSnapshot = islandRows(for: state.sessions)
         let islandIsEnabled = islandEnabled
-        // Gated here as well as in the monitor, so toggling the readout takes effect on this very
-        // tick instead of on the next 2s sample — and so the pill never draws a value whose geometry
-        // has just been switched off.
         let islandCPU = serviceProcessorCPUEnabled ? state.serviceCPU : nil
         let islandCPUUnit = serviceProcessorCPUUnit
         Task { @MainActor [island] in
@@ -238,11 +181,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     private func updateButton(for state: AppState) {
-        // A hidden status item paints nothing: title, running mark and accessibility label would all be
-        // invisible work, so skip it. `updateRunningMark()` and `refreshBusyMarks()` are deliberately
-        // *not* skipped along with it — they also repaint the dropdown rows' running marks
-        // (`busyMenuItems`), and the dropdown can be opened from the island's gear while the menubar
-        // item is hidden, so a busy session's row must keep turning. Do not "optimise" that away.
         guard statusItem.isVisible else { return }
         guard let button = statusItem.button else { return }
 
@@ -259,9 +197,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         switch shape {
         case .empty:
             button.image = nil
-            // No sessions: glyph only. The status item shrinks to a bare dot —
-            // the same dot-plus-name grammar the populated states use, minus a
-            // name to show. The words live in the menu ("No OpenCode sessions").
             if let base = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: "No OpenCode sessions") {
                 button.image = tint(base.withSymbolConfiguration(cfg) ?? base, color: .secondaryLabelColor)
             }
@@ -271,10 +206,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             button.attributedTitle = NSAttributedString(string: "", attributes: attrs)
             accessibility = "No OpenCode sessions"
         case .appName:
-            // Project names are off but the island is on, so the island already
-            // shows the per-status detail; the menubar drops to the bare app
-            // name. The visible glyphs and counts are gone, so VoiceOver keeps
-            // the spoken state summary rather than reading just "ocbar".
             button.image = nil
             let title = NSAttributedString(string: "ocbar", attributes: attrs)
             busyTitleAttachments = []
@@ -282,9 +213,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             button.attributedTitle = title
             accessibility = aggregateSummary(statuses: state.sessions.map { $0.status.rawValue })
         case .aggregate:
-            // No names at all: one glyph + count per status that has sessions.
-            // Same status vocabulary the menu rows and the island use, and the
-            // glyphs alone are otherwise invisible to VoiceOver.
             button.image = nil
             let built = aggregateTitle(for: state.sessions, attributes: attrs)
             busyTitleAttachments = built.busyAttachments
@@ -311,10 +239,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
 
     private func updateRunningMark() {
         let busy = currentState.sessions.contains { $0.status == .busy }
-        // **Reduce Motion, honoured on the menubar's mark for the first time.** The mark still says
-        // "running" — its tint and its shape do that — but it holds at its resting angle instead of
-        // turning, exactly as the island's ring does (`IslandActivityView.shouldPlay`). With nothing
-        // moving there is also nothing for a 16.7fps timer to repaint, so it does not run.
         let turning = busy && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         if turning {
             guard runningMarkTimer == nil else { return }
@@ -327,17 +251,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
         runningMarkTimer?.invalidate()
         runningMarkTimer = nil
-        // A mark that is not turning is put back to its resting angle rather than left wherever the
-        // last tick stopped it: a gap frozen at an arbitrary angle reads as a spinner that has
-        // stalled (the island's ring is held the same way).
         runningMarkAngle = IslandRing.restingAngle
-        // …and if there *is* something running, repaint it still, now, instead of leaving the last
-        // angle on screen until the next render.
         if busy { refreshBusyMarks() }
     }
 
-    /// Repaint every running mark at the current angle: the title's attachments in place, rather than
-    /// rebuilding the whole attributed string every frame, and the dropdown rows' images.
     private func refreshBusyMarks() {
         if !busyTitleAttachments.isEmpty, let title = currentButtonTitle {
             let img = IslandRing.image(pointSize: titleMarkPointSize, angle: runningMarkAngle)
@@ -352,11 +269,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     private func tickRunningMark() {
-        // The angle is a function of the clock, not an accumulator, so every ring in the app — this
-        // one, the island's pill and its card rows — is at the same angle at the same instant, and a
-        // late tick cannot make this mark drift away from the others. The tick only decides *when*
-        // the image is redrawn, which is still `IslandRing.tickInterval` (0.06s, the ~16.7fps the
-        // wedge spinner ran at; the speed itself is `IslandRing.stepDegrees`/`revolutionSeconds`).
         runningMarkAngle = IslandRing.angle(at: Date())
         refreshBusyMarks()
     }
@@ -416,8 +328,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return display
     }
 
-    /// Old builds stored percentages here; anything outside the token band is
-    /// silently treated as unset, so those values migrate to the new defaults.
     private var contextUsageWarn: Int {
         guard let stored = UserDefaults.standard.object(forKey: contextUsageWarnKey) as? Int,
               Self.contextBandOptions.contains(stored) else { return defaultContextUsageWarn }
@@ -430,11 +340,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return stored
     }
 
-    /// The island's prompt-cache readout: **default on** and independent of
-    /// `contextUsageEnabled`. It comes from the last completed assistant turn,
-    /// which the monitor already fetches for the context readout; when context
-    /// usage is off, the cache tail still runs that fetch. The dropdown never
-    /// shows it.
     private var promptCacheEnabled: Bool {
         guard let stored = UserDefaults.standard.object(forKey: promptCacheKey) as? Bool else { return true }
         return stored
@@ -517,23 +422,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
 
     // MARK: - Server CPU
 
-    /// The pill's server-CPU readout; **default on** — a readout hidden behind a menu is a no-op
-    /// feature. The same key is read by `SessionMonitor` (the sampling) and by
-    /// `CollapsedContentView` (the geometry).
     private var serviceProcessorCPUEnabled: Bool {
         (UserDefaults.standard.object(forKey: serviceCPUKey) as? Bool) ?? true
     }
 
-    /// Which unit the readout draws: **`CPUUnit` owns the key and the default (`machine`)**, because
-    /// the pill needs the same answer to size itself and to draw, and two copies of a default are
-    /// two chances to disagree.
     private var serviceProcessorCPUUnit: CPUUnit { CPUUnit.stored }
 
-    /// The gate and the unit, in the shape the other multi-choice settings use: a checkable
-    /// "Show server CPU" (unchanged, the same key and the same action) over the two units as radio
-    /// items. It used to be one checkable item, which was right while the readout had exactly one
-    /// presentation; the unit is now the second question, and the parent title names the subject
-    /// ("Server CPU") rather than repeating the gate's verb.
     private func serviceCPUMenu() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
@@ -564,11 +458,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         render(currentState, forceMenuRefresh: true)
     }
 
-    /// **`render` alone would not repaint this**, which is why the unit travels with the CPU push:
-    /// the pill is handed the same one-core `Double` on every tick, and its equality guard skips an
-    /// unchanged value — so the unit goes in beside it (`render` → `IslandHost.update`) and the
-    /// readout's own setter resets the drawn string. That is what makes the pick land on this tick
-    /// instead of on the next 2s sample.
     @objc private func serviceCPUUnitSelected(_ sender: NSMenuItem) {
         let all = CPUUnit.allCases
         guard all.indices.contains(sender.tag) else { return }
@@ -576,21 +465,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         render(currentState, forceMenuRefresh: true)
     }
 
-    /// Detail row shown beneath a session row when context usage is enabled.
-    /// Non-actionable (nil action + isEnabled) so its image slot is not dimmed.
     private func contextDetailItem(for session: SessionInfo) -> NSMenuItem {
         let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
         item.isEnabled = true
-        // The session row's text starts after its status glyph in the image
-        // slot. Mirror that exact geometry instead of relying on an indent:
-        // image width = session glyph width, indentation = 0. AppKit then lays
-        // the detail text at the same x as the session name (under the name,
-        // not under the glyph).
         item.indentationLevel = 0
 
-        // Width of this session row's own status-glyph slot, so the detail text
-        // lands exactly under the session's name (a running row uses the mark's
-        // canvas, other rows the status symbol at the row's point size).
         let badgeWidth: CGFloat
         if session.status == .busy {
             badgeWidth = IslandRing.canvasSize(pointSize: menuMarkPointSize).width
@@ -607,8 +486,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             .foregroundColor: NSColor.tertiaryLabelColor
         ]
 
-        // Thresholds, wording, banding: all shared with the island row via
-        // ContextUsagePresentation, so the two surfaces cannot drift.
         let presentation = contextPresentation(for: session)
 
         switch presentation.content {
@@ -618,8 +495,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             return item
         case .usage(let tokensText, let percentText):
             let bandColor = presentation.band.menuColor
-            // Semibold percent is a redundant, colour-independent cue that only
-            // applies inside a band (warn or critical).
             let inBand = presentation.band.inBand
             let percentFont = inBand ? NSFont.systemFont(ofSize: baseFont.pointSize, weight: .semibold) : baseFont
             let normalAttributes: [NSAttributedString.Key: Any] = [.font: baseFont, .foregroundColor: bandColor]
@@ -641,10 +516,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
     }
 
-    /// A fixed-width leading badge for the detail row. Its width equals a
-    /// session row's status-glyph slot so the detail text (and the band glyph)
-    /// line up under the session name. Transparent when there is no band, so
-    /// alignment does not depend on band state.
     private func contextDetailImage(glyph: String?, color: NSColor, width badgeWidth: CGFloat) -> NSImage {
         let width = badgeWidth + Self.contextDetailExtraInset
         let height = Self.sessionMenuImageHeight
@@ -660,8 +531,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
     }
 
-    /// Thresholds, wording and banding for one session's context usage — the
-    /// same values the menubar detail row is built from.
     private func contextPresentation(for session: SessionInfo) -> ContextUsagePresentation {
         ContextUsagePresentation(
             context: session.context,
@@ -673,8 +542,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private func projectsShownMenu() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
-        // 0 drops every project name; the menubar falls back to a glyph + count
-        // summary per status (see aggregateTitle).
         for count in 0...10 {
             let title = count == 0 ? "0 (none)" : "\(count)"
             let item = NSMenuItem(title: title, action: #selector(projectsShownSelected(_:)), keyEquivalent: "")
@@ -875,33 +742,10 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             }
         }
 
-        /// The ceiling both loudness stages end at, in linear sample units. Stage one scales the
-        /// waveform until its loudest sample sits here; stage two pushes the average level up but is
-        /// a limiter, so nothing crosses it. Just under 1.0 because the Int16 round-trip below pushes
-        /// a sample at exactly full scale one step past it, which clips — 0.94 is -0.5 dBFS and
-        /// leaves that margin.
         private static let targetPeak: Float = 0.94
 
-        /// Rendered alerts, keyed by case. The decode and encode cost a few milliseconds and the
-        /// same sound rings again on the next reminder, so each one is paid for once.
         private static var rendered: [AlertSound: Data] = [:]
 
-        /// This case's waveform, made louder at an unchanged peak and encoded as 16-bit PCM WAV —
-        /// the form `AVAudioPlayer(data:)` opens.
-        ///
-        /// Two stages, both ending at `targetPeak`. First peak normalization: the bundled alerts
-        /// leave 5–15 dB of headroom unused (`Tink` peaks at -8.8 dBFS, `Frog` -15.3, `Hero` -5.4),
-        /// and claiming it costs nothing outside our own playback. That alone leaves the average
-        /// level low, because these sounds are spiky — `Purr` crests 23.1 dB over its RMS — so the
-        /// second stage compresses: channel-linked, -31 dBFS / 6:1, with makeup gain, then a 5 ms
-        /// lookahead limiter. On `Purr` that is about +7.8 dB RMS at the same peak. Raising the
-        /// output device instead would move a level the user set for every other app, and a mute has
-        /// to stay a mute.
-        ///
-        /// `nil` where there is nothing to amplify: `.off`, and `.system`, whose beep is synthesised
-        /// by the OS and has no file. Also `nil` on a failure — no file, an empty read, a peak
-        /// already at or above the target — so the caller falls back to the plain sound rather than
-        /// turning a broken read into a silent alert.
         func amplified() -> Data? {
             switch self {
             case .off, .system: return nil
@@ -933,18 +777,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             let rate = buffer.format.sampleRate
             let sampleRate = UInt32(rate)
 
-            // Stage two, the loudness stage. Peak normalization above balances the sound's crest
-            // factor against the ceiling but leaves the average level low; this trades the crest
-            // away. Every gain below is computed from the channel-linked detector — the loudest
-            // channel in a frame — so both channels take the same gain and the stereo image holds.
             let thresholdDb = -31.0
             let ratio = 6.0
             let attackCoefficient = exp(-1 / (rate * 0.001))
             let releaseCoefficient = exp(-1 / (rate * 0.040))
             let limiterRelease = Float(exp(-1 / (rate * 0.025)))
-            // Makeup is the compressor's own slope up to the ceiling, so a signal sitting at the
-            // threshold lands at the threshold plus what the ratio would have taken off it. Constant,
-            // so it is folded into the per-frame compressor gain once, not applied per sample.
             let makeupDb = (20 * log10(Double(targetPeak)) - thresholdDb) * (1 - 1 / ratio)
             let makeupGain = Float(pow(10, makeupDb / 20))
 
@@ -964,7 +801,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
                 loudnessGain[frame] = Float(pow(10, -gainDb / 20)) * makeupGain
             }
 
-            // How much the limiter will have to take back per frame to stay under the ceiling.
             var need = [Float](repeating: 1, count: frames)
             for frame in 0..<frames {
                 var loudest: Float = 0
@@ -974,9 +810,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
                 need[frame] = max(1, loudest / targetPeak)
             }
 
-            // The gain must already be down when a peak arrives, so each frame asks what the whole
-            // next 5 ms needs: a sliding minimum over that window, clamped at the tail. A monotonic
-            // deque keeps it linear — indices ascending by `need`, stale ones dropped from the front.
             let window = max(1, Int(rate * 0.005))
             var required = [Float](repeating: 1, count: frames)
             var deque = [Int]()
@@ -1019,8 +852,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             append(UInt32(frames * blockAlign))
             var limiterGain: Float = 1
             for frame in 0..<frames {
-                // Instant down, eased up: a peak is caught by the gain already being low, and the
-                // release only decides how quickly the level comes back.
                 let target = 1 / required[frame]
                 if target < limiterGain {
                     limiterGain = target
@@ -1066,8 +897,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         guard all.indices.contains(sender.tag) else { return }
         let selected = all[sender.tag]
         UserDefaults.standard.set(selected.rawValue, forKey: alertSoundKey)
-        // Preview the pick immediately so the user hears what they chose; .off is a no-op. The
-        // selection is saved above, so the alert is the preview.
         playAlert()
         render(currentState, forceMenuRefresh: true)
     }
@@ -1079,9 +908,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     /// callback that reports the end.
     private var alertPlayer: AVAudioPlayer?
 
-    /// Rings the alert the user picked. `.off` is a no-op; everything else goes through the
-    /// amplified waveform, falling back to the plain sound where none could be rendered — the beep
-    /// has no file, and a sound file that cannot be read must still be heard.
     private func playAlert() {
         let chosen = alertSound
         guard chosen != .off else { return }
@@ -1089,8 +915,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             chosen.play()
             return
         }
-        // 1.0 because the waveform has already been raised to the ceiling; anything lower would
-        // give back the quiet this exists to fix.
         player.volume = 1.0
         player.delegate = self
         alertPlayer = player
@@ -1098,8 +922,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
-        // Only the player still held may release it: an alert that finished after a later one took
-        // the hold would otherwise cut that one short.
         if player === alertPlayer { alertPlayer = nil }
     }
 
@@ -1122,10 +944,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         render(currentState, forceMenuRefresh: true)
     }
 
-    /// The island's own timing, sitting next to the island's own toggle: how long the pointer has to
-    /// rest on the pill before the card opens. The fold is not this menu's — it is fixed at 0.2s inside
-    /// `IslandPanel` (`hoverCloseDelay`), since leaving an open card is a decision the pointer has
-    /// already made and should not have to wait out a dwell.
     private func islandHoverDelayMenu() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
@@ -1156,10 +974,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         (UserDefaults.standard.object(forKey: questionsKey) as? Bool) ?? true
     }
 
-    /// The question surface's two settings, in the shape the other multi-choice settings use: a
-    /// checkable "Show questions" over the fold deadline as radio items. `Never fold` is the default —
-    /// a question card stays until it is answered or hidden — and a seconds value folds it that long
-    /// after it took the card, never paused by the pointer.
     private func questionsMenu() -> NSMenuItem {
         let submenu = NSMenu()
         submenu.autoenablesItems = false
@@ -1197,26 +1011,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
 
     @objc @MainActor private func questionFoldSelected(_ sender: NSMenuItem) {
         setIslandQuestionFold(seconds: sender.tag == 0 ? nil : sender.tag)
-        // Read at use time, so the card that is up takes the new deadline rather than the next form.
         island.rearmQuestionDeadline()
         render(currentState, forceMenuRefresh: true)
     }
 
-    /// Milliseconds to the dropdown's label: `100` → "0.1s", `350` → "0.35s", `1000` → "1s".
     private func islandHoverDelayLabel(_ milliseconds: Int) -> String {
         String(format: "%gs", Double(milliseconds) / 1000)
     }
 
-    /// Rows handed to the island: the same status and age the dropdown uses, plus
-    /// the folder name and the session title's leading part on line 1, the
-    /// context-usage line when that feature is on — again built from the same
-    /// presentation the dropdown's detail row uses — and, on that same line's
-    /// right end, how long ago the session was last updated.
     private func islandRows(for sessions: [SessionInfo]) -> [IslandRow] {
         let nowMS = Date().timeIntervalSince1970 * 1000
         let names = islandRowNames(for: sessions, showTitles: showSessionTitles)
-        // Gated here rather than in the monitor: the forms are still fetched for the *waiting* state,
-        // which is a different fact from whether the card may offer to answer them.
         let questionsShown = questionsEnabled
         return sessions.map { session in
             let naming = names[session.id]
@@ -1235,9 +1040,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         }
     }
 
-    /// The island's third line for one session: the shared context readout when
-    /// that feature is on, the last-reply prompt-cache ratio when its own toggle
-    /// is on (appended after ` · `), or both. Nil only when both are off/unknown.
     private func islandContext(for session: SessionInfo) -> IslandContext? {
         let presentation = contextUsageEnabled ? contextPresentation(for: session) : nil
         let cacheText = promptCacheEnabled ? session.cacheFraction.map(promptCacheLabel) : nil
@@ -1298,7 +1100,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             if let img = statusGlyphImage(appearance: appearance, status: session.status, cfg: cfg) {
                 let attachment = NSTextAttachment()
                 attachment.image = img
-                // Nudge down so glyph center aligns with text center (glyph sits ~1.84pt high otherwise)
                 attachment.bounds = NSRect(x: 0, y: -1.84, width: img.size.width, height: img.size.height)
                 title.append(NSAttributedString(attachment: attachment))
                 if session.status == .busy { busyAttachments.append(attachment) }
@@ -1326,11 +1127,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return (title, busyAttachments)
     }
 
-    /// Menubar label with no project names: one glyph + count per status that
-    /// actually has sessions, most urgent first, so the everyday case is the
-    /// same shape the island uses — `● 2  ·  ✓ 1`. Used when "Projects shown"
-    /// is 0. `summary` is the VoiceOver text, since glyphs and digits alone
-    /// say nothing out loud.
     private func aggregateTitle(for sessions: [SessionInfo], attributes: [NSAttributedString.Key: Any]) -> (title: NSAttributedString, busyAttachments: [NSTextAttachment], summary: String) {
         let cfg = NSImage.SymbolConfiguration(pointSize: titleMarkPointSize, weight: .medium)
         let title = NSMutableAttributedString()
@@ -1347,7 +1143,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             if let img = statusGlyphImage(appearance: appearance, status: status, cfg: cfg) {
                 let attachment = NSTextAttachment()
                 attachment.image = img
-                // Nudge down so glyph center aligns with text center (glyph sits ~1.84pt high otherwise)
                 attachment.bounds = NSRect(x: 0, y: -1.84, width: img.size.width, height: img.size.height)
                 title.append(NSAttributedString(attachment: attachment))
                 if status == .busy { busyAttachments.append(attachment) }
@@ -1358,22 +1153,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return (title, busyAttachments, aggregateSummary(statuses: sessions.map { $0.status.rawValue }))
     }
 
-    /// VoiceOver text for the menubar item while it renders project names.
     private func spokenNames(for sessions: [SessionInfo]) -> String {
         let names = disambiguatedNames(for: sessions)
         return sessions.map { names[$0.id] ?? sessionName(for: $0) }.joined(separator: ", ")
     }
 
-    /// The folder a session belongs to, shared with the island's line-1 naming so
-    /// the two surfaces agree on it. See `sessionFolderName`.
     private func sessionName(for session: SessionInfo) -> String {
         sessionFolderName(for: session)
     }
 
-    // Several live sessions can share one project folder, which would otherwise
-    // render as identical rows. Only names that actually collide get a short
-    // suffix — the session's server title when it has one, otherwise the tail of
-    // its id — so a unique folder name stays clean.
     private func disambiguatedNames(for sessions: [SessionInfo]) -> [String: String] {
         var counts: [String: Int] = [:]
         for session in sessions {
@@ -1392,8 +1180,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     private func sessionDisambiguator(for session: SessionInfo) -> String {
-        // One shared "display title" — same cleaning the island's title field
-        // gets, so the two surfaces never disagree about what a title is.
         if showSessionTitles, let title = flattenedSessionTitle(session) {
             return truncated(title, limit: 24)
         }
@@ -1406,10 +1192,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         return String(text.prefix(limit)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
-    /// How a status becomes a mark. `symbol` is `nil` for `.busy`: its mark is not an SF Symbol any
-    /// more, it is the ring (`IslandRing`) that the island, the menubar and the dropdown all draw —
-    /// the same mark, from the same construction. The colour is still resolved here, and `.busy` reads
-    /// `IslandRing.runningTint`, so a status still becomes a colour in one place per surface.
     private func statusAppearance(for status: SessionStatus) -> (symbol: String?, color: NSColor) {
         switch status {
         case .busy:
@@ -1424,11 +1206,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     private func statusGlyphImage(appearance: (symbol: String?, color: NSColor), status: SessionStatus, cfg: NSImage.SymbolConfiguration) -> NSImage? {
-        // The running mark: the same ring the island draws, rendered as an image because a title
-        // attachment and a menu item cannot host a view. Its canvas is the check-circle's image box at
-        // this point size — the box the attachment's bounds and baseline nudge are computed against —
-        // and its outer edge lands on that circle's measured ink, so a busy entry is neither a
-        // different size nor a different shape from the idle one beside it.
         if status == .busy {
             return IslandRing.image(pointSize: titleMarkPointSize, angle: runningMarkAngle)
         }
@@ -1443,7 +1220,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
         let cfg = NSImage.SymbolConfiguration(pointSize: menuMarkPointSize, weight: .regular)
         if status == .busy {
-            // The same ring the menubar's title and the island draw, as a menu-item image.
             item.image = IslandRing.image(pointSize: menuMarkPointSize, angle: runningMarkAngle)
         } else if let symbol = appearance.symbol,
                   let base = NSImage(systemSymbolName: symbol, accessibilityDescription: status.rawValue) {
@@ -1481,60 +1257,30 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         let layout = bubbleLayout(projectName: name, statusWord: statusWord,
                                   sessionTitle: title, showTitles: showSessionTitles,
                                   islandEnabled: islandEnabled)
-        // The two surfaces are independent: an enabled bubble shows its card, and an enabled island
-        // opens its card on every screen. Neither starves the other — the island used to be an `else`
-        // branch, so with both toggles on it never learned about a transition while the bubble did.
         if bubbleEnabled {
             bounceIcon()
-            // **A hidden item is passed as no anchor, deliberately.** With the island on there is no icon to
-            // hang the bubble under, and asking a hidden item's button for its window is asking for `nil` on
-            // some macOS versions and for a rect that is not on screen on others — so the app says which
-            // case it is instead: no anchor makes `StatusBubble` place the bubble at every configured
-            // position minus `topCenter` (the island pill's spot), and `bubbleLayout` drops its body line
-            // in that same island-on state.
             bubble.show(anchor: statusItem.isVisible ? statusItem.button : nil, layout: layout, color: color, symbol: symbol, background: bubbleColor.color, positions: Array(bubblePositions), seconds: TimeInterval(bubbleSeconds)) { [weak self] in
                 self?.monitor.focusSession(pid: pid)
             }
         }
         if islandEnabled {
-            // Both surfaces announce. The island opens itself on the transition and folds back after the
-            // same number of seconds the bubble stays up, so the two read as one reminder at two
-            // durations — and every screen's island opens, because `IslandHost.alert` fans the push out
-            // to each panel. Not an `else`: with both toggles on the island must still expand.
             let kind: IslandAlertKind = status == .waiting ? .waiting : .ready
             let seconds = TimeInterval(bubbleSeconds)
-            // The island arms on the **session id**, not the folder: two sessions can share a directory,
-            // and a folder-name key would let one's answer retract the other's alert.
             Task { @MainActor [island] in
                 island?.alert(sessionID: reminder.sessionID, kind: kind, pid: pid, seconds: seconds)
             }
         }
-        // "Alert sound" is its own setting and is not owned by either surface: it
-        // rings whenever one of them is going to show something. `.off` is the
-        // default, so a user who never picked a sound is unaffected.
         if bubbleEnabled || islandEnabled {
             playAlert()
         }
     }
 
-    /// The reason for a reminder is gone: the user answered the prompt, or the session went back to work
-    /// (`SessionMonitor.onDismiss`, which fires for exactly those two, plus a session that disappears).
-    /// The two surfaces are keyed differently because they are two different scopes: the bubble is one
-    /// bubble per folder, so it dismisses by the folder's display name; the island's alert is about one
-    /// session, so it retracts by the session id the reminder names.
     private func dismissReminders(_ reminder: SessionReminder) {
         bubble.dismiss(ifShowing: displayName(for: reminder.projectDir))
-        // The island retracts its own way: it hands the card back to its hover machine rather than folding
-        // it (an unattended card closes on the ordinary hover deadline, a card the user is pointing at
-        // stays up), and it only touches a panel whose armed alert is this session's. It is a `@MainActor`
-        // type and this runs on the monitor's callback, so the push hops explicitly — the same shape as
-        // the alert push in `showBubble`.
         Task { @MainActor [island] in island?.dismissAlert(sessionID: reminder.sessionID) }
     }
 
     private func bounceIcon() {
-        // No icon, no bounce: the bounce exists only to point at the bubble anchored to the status
-        // item, and while the island is on there is no status item on screen.
         guard statusItem.isVisible else { return }
         guard let button = statusItem.button else { return }
         button.wantsLayer = true
@@ -1546,21 +1292,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         button.layer?.add(bounce, forKey: "bubbleBounce")
     }
 
-    /// The island card's gear, while the menubar item is hidden: drop the dropdown `menu` at the
-    /// pointer. `in: nil` is screen coordinates and the pointer is on the gear when this fires, so the
-    /// menu opens at the click; re-anchoring it to a view would put it in the wrong place.
-    ///
-    /// No `NSApp.activate(ignoringOtherApps:)`: the app is `.accessory` and the island panel is
-    /// deliberately non-activating, and never pulling focus away from the terminal is a standing
-    /// invariant here. A pop-up menu from a mouse-down in our own window tracks without activation —
-    /// this is the deliberate choice, not an oversight, if a later report says the menu "doesn't
-    /// highlight".
-    ///
-    /// Everything else that must happen as the menu opens (`collapse` every island, `stopPulsing`,
-    /// the forced refresh) is already in `menuWillOpen`; the panel's own hover latch keeps the card
-    /// from re-opening under the pointer after the menu closes. `menu` is both `statusItem.menu` and
-    /// the object popped up here, which is safe because the item is hidden and a pop-up menu is
-    /// modal — it cannot be open twice.
     private func showMenuFromIsland() {
         menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
     }

@@ -1,13 +1,9 @@
 import AppKit
 
-/// Notification-style card shown near the ocbar menubar icon when a session
-/// changes status. Shown on every connected screen, since the menubar icon
-/// itself is only visible on whichever screen currently hosts the system menu bar.
 class StatusBubble {
     private struct PanelKey: Hashable {
         let screen: ObjectIdentifier
         let position: BubblePosition?
-        /// One row instead of two: the body line is dropped while the island is also on.
         let compact: Bool
     }
 
@@ -19,19 +15,14 @@ class StatusBubble {
     private var closeButtons: [PanelKey: CloseButton] = [:]
     private var dismissWork: DispatchWorkItem?
     private let bounceClearance: CGFloat = 6
-    /// The title's font, shared by the card that draws it and the measurement that sizes the card.
     private let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
-    /// Padding lets the card pop/bounce inside the window without being clipped by the window's bounds.
     private let cardPadding: CGFloat = 10
-    /// Title of the project currently displayed, or nil when dismissed.
     private(set) var currentTitle: String?
-    /// Invoked on bubble click, before the bubble dismisses.
     private var onClick: (@MainActor () -> Void)?
 
     func show(anchor: NSView?, layout: BubbleLayout, color: NSColor, symbol: String, background: NSColor, positions: [BubblePosition], seconds: TimeInterval, onClick: (@MainActor () -> Void)? = nil) {
         dismissWork?.cancel()
         currentTitle = layout.title
-        // Panels are reused across shows, so refresh the click handler each time.
         self.onClick = onClick
 
         let screens = NSScreen.screens
@@ -47,9 +38,6 @@ class StatusBubble {
 
         let placedPositions = bubblePositions(positions, islandEnabled: anchor == nil)
 
-        // The compact card hugs its title, so its width depends on the words rather than on the key —
-        // measured once here, and applied to a panel that was built for an earlier title. A key encodes
-        // the form, never the width.
         let titleWidth = ceil((layout.title as NSString).size(withAttributes: [.font: titleFont]).width)
         let targetSize = NSSize(width: bubbleCardWidth(compact: layout.compact, titleWidth: titleWidth) + cardPadding * 2,
                                 height: layout.height + cardPadding * 2)
@@ -58,8 +46,6 @@ class StatusBubble {
             let screenId = ObjectIdentifier(screen)
             let isAnchorScreen = screen == anchorScreen && anchorFrame != nil
 
-            // The form is part of the key: a panel is built at one height, so the other form is a
-            // different panel rather than one resized in place.
             let keys: [PanelKey] = isAnchorScreen
                 ? [PanelKey(screen: screenId, position: nil, compact: layout.compact)]
                 : placedPositions.map { PanelKey(screen: screenId, position: $0, compact: layout.compact) }
@@ -68,7 +54,6 @@ class StatusBubble {
                 activeKeys.insert(key)
                 let panel = panels[key] ?? makePanel(for: key, size: targetSize)
                 guard let icon = icons[key], let titleLabel = titles[key], let bodyLabel = bodies[key], let bubble = bubbles[key] else { continue }
-                // A reused panel was built for the previous title's width.
                 if panel.contentView?.frame.size != targetSize {
                     panel.setContentSize(targetSize)
                 }
@@ -146,8 +131,6 @@ class StatusBubble {
             }
         }
 
-        // Screens/positions no longer active this call (e.g. user reduced the
-        // selected position set) — hide their stale panels immediately.
         for (key, panel) in panels where !activeKeys.contains(key) {
             panel.orderOut(nil)
         }
@@ -165,7 +148,6 @@ class StatusBubble {
         }
     }
 
-    /// Immediately dismiss the card if it is currently showing `title`.
     func dismiss(ifShowing title: String) {
         guard currentTitle == title else { return }
         currentTitle = nil
@@ -193,7 +175,6 @@ class StatusBubble {
         dismissNow()
     }
 
-    /// Label colors that stay legible on the chosen card background.
     private func textColors(for background: NSColor) -> (primary: NSColor, secondary: NSColor) {
         if isDarkCard(background) {
             return (.white, NSColor.white.withAlphaComponent(0.7))
@@ -201,7 +182,6 @@ class StatusBubble {
         return (NSColor.black.withAlphaComponent(0.85), NSColor.black.withAlphaComponent(0.55))
     }
 
-    /// Small rounded app-icon tile: a soft tinted square with the status glyph.
     private func iconImage(symbol: String, color: NSColor) -> NSImage {
         let size = NSSize(width: 34, height: 34)
         return NSImage(size: size, flipped: false) { rect in
@@ -285,15 +265,12 @@ class StatusBubble {
         let closeButton = CloseButton()
         closeButton.translatesAutoresizingMaskIntoConstraints = false
         closeButton.onClose = { [weak self] in
-            // Dismiss only — never jump to tmux.
             self?.interact()
         }
         closeButtons[key] = closeButton
         bubble.closeButton = closeButton
         bubble.addSubview(closeButton)
 
-        // The compact card is one row: the title sits on the icon's midline, and the body line is not
-        // laid out at all, so no text can draw outside the shorter card.
         bodyLabel.isHidden = key.compact
         let textConstraints: [NSLayoutConstraint]
         if key.compact {
@@ -328,19 +305,15 @@ class StatusBubble {
     }
 }
 
-/// Rounded notification-style card: hosts the icon and text, handles click-to-dismiss.
 private class BubbleView: NSView {
     var onInteract: (@MainActor () -> Void)?
     var background: NSColor = .windowBackgroundColor
-    /// The close affordance, which claims its own clicks so they never jump.
     var closeButton: NSView?
 
     override func mouseDown(with event: NSEvent) {
         onInteract?()
     }
 
-    // Route every click to the card so clicking anywhere dismisses it, even on a
-    // label — except the close button, which handles its own clicks.
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
@@ -358,8 +331,6 @@ private class BubbleView: NSView {
     }
 }
 
-/// Small "x" in the card's top-right corner. Highlights on hover; its own hit
-/// target, so clicking it never routes to the card's jump-to-tmux interaction.
 private class CloseButton: NSView {
     var onClose: (@MainActor () -> Void)?
     var tintColor: NSColor = .secondaryLabelColor {
@@ -386,7 +357,6 @@ private class CloseButton: NSView {
     override func mouseEntered(with event: NSEvent) { hovering = true }
     override func mouseExited(with event: NSEvent) { hovering = false }
 
-    // Swallow the press so it doesn't bubble up to the card's jump handler.
     override func mouseDown(with event: NSEvent) {}
 
     override func mouseUp(with event: NSEvent) {

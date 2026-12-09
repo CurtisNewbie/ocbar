@@ -1,20 +1,6 @@
 import AppKit
 import Foundation
 
-// The pure seams under the island's surfaces, in one runner:
-// 1. the head selection of the card's question queue (Models.swift's `islandQuestionHead`): rows in
-//    ranked order, arrival order within and across them, and the form the user hid;
-// 2. the reminders a tick publishes (Models.swift's `reminderEvents`): which session each dismissal and
-//    transition is about, and the order they fire in;
-// 3. the bubble's card content (Models.swift's `bubbleLayout`): the text each surface shows and the
-//    height that follows from it;
-// 4. the unprompted card's drop (Models.swift's `islandDropOffset`): where the frame starts, that it
-//    never passes below rest, and that each rebound is smaller until the envelope settles it;
-// 5. the alert card's hop (Models.swift's `islandHopOffset`): rest at both ends, the travel at the
-//    midpoint, and no displacement outside the hop window; plus the pointer dwell that silences it
-//    (`islandHopStopsOnHover`) and the hop's duration.
-// The panel's samplers, the entry clamp, the hop's pause and its stop paths are not compiled here; see
-// test.sh.
 
 var failures = 0
 var checks = 0
@@ -40,14 +26,12 @@ func headResult(_ queues: [[PendingQuestion]], hidden: Set<String>) -> (id: Stri
     return (head.form?.id, head.count)
 }
 
-// 1. Nothing pending.
 do {
     let result = headResult([], hidden: [])
     check("empty queues ask nothing and count nothing", result.id == nil && result.count == 0,
           "got id \(String(describing: result.id)), count \(result.count)")
 }
 
-// 2. No hidden form: the oldest arrival across rows wins, and every form counts.
 do {
     let rows = [[form("frm_late", arrival: 5)], [form("frm_early", arrival: 2), form("frm_mid", arrival: 3)]]
     let result = headResult(rows, hidden: [])
@@ -56,7 +40,6 @@ do {
     check("no hidden form counts every pending form", result.count == 3, "got \(result.count)")
 }
 
-// 3. The hidden form is the oldest of its row: the next one in that row takes the card.
 do {
     let rows = [[form("frm_a", arrival: 1), form("frm_b", arrival: 2)]]
     let result = headResult(rows, hidden: ["frm_a"])
@@ -65,7 +48,6 @@ do {
     check("the hidden form is not counted", result.count == 1, "got \(result.count)")
 }
 
-// 4. The hidden form is the oldest overall, in another row than the one that must take over.
 do {
     let rows = [[form("frm_a", arrival: 1)], [form("frm_b", arrival: 2)]]
     let result = headResult(rows, hidden: ["frm_a"])
@@ -74,7 +56,6 @@ do {
     check("the hidden form leaves the other row's count alone", result.count == 1, "got \(result.count)")
 }
 
-// 5. A non-oldest form is hidden: the oldest still wins, and the hidden one is not counted.
 do {
     let rows = [[form("frm_a", arrival: 1), form("frm_b", arrival: 2)]]
     let result = headResult(rows, hidden: ["frm_b"])
@@ -83,7 +64,6 @@ do {
     check("a hidden later form is not counted", result.count == 1, "got \(result.count)")
 }
 
-// 6. A hidden id that is pending nowhere changes nothing.
 do {
     let rows = [[form("frm_a", arrival: 1)], [form("frm_b", arrival: 2)]]
     let result = headResult(rows, hidden: ["frm_gone"])
@@ -92,7 +72,6 @@ do {
     check("an absent hidden id leaves the count alone", result.count == 2, "got \(result.count)")
 }
 
-// 7. Two forms hidden: neither returns, and the third takes the card.
 do {
     let rows = [[form("frm_a", arrival: 1), form("frm_b", arrival: 2)], [form("frm_c", arrival: 3)]]
     let result = headResult(rows, hidden: ["frm_a", "frm_b"])
@@ -101,7 +80,6 @@ do {
     check("only the forms the card may still show are counted", result.count == 1, "got \(result.count)")
 }
 
-// 8. Hiding the only pending form leaves nothing to ask.
 do {
     let result = headResult([[form("frm_a", arrival: 1)]], hidden: ["frm_a"])
     check("hiding the only form asks nothing", result.id == nil,
@@ -111,7 +89,6 @@ do {
 
 // MARK: - Prompt cache
 
-// The ratio is one assistant turn's read over input+read.
 do {
     check("no prompt tokens has no cache ratio", promptCacheFraction(input: 0, cacheRead: 0) == nil)
     check("all prompt tokens cached is 100%", promptCacheFraction(input: 0, cacheRead: 100) == 1)
@@ -128,8 +105,6 @@ do {
 
 // MARK: - Reminders
 
-// Every dismissal and transition names the session it is about. Two sessions in one folder are two
-// independent reminders, so the folder is carried beside the id and never stands in for it.
 
 func session(_ id: String, _ status: SessionStatus, dir: String = "/p",
              pid: Int32? = nil, title: String? = nil) -> SessionInfo {
@@ -151,8 +126,6 @@ func transitions(_ events: [ReminderEvent])
     }
 }
 
-// 1. The defect: two sessions in one folder, one stops waiting. Only that session's reminder is
-//    dismissed; the other's stays armed.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .waiting, "ses_b": .waiting],
@@ -167,7 +140,6 @@ do {
           dismissals(events).first?.projectDir == "/p", "got \(events)")
 }
 
-// 2. Waiting → busy: the prompt was answered and the agent went back to work.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .waiting],
@@ -179,7 +151,6 @@ do {
     check("waiting to busy announces nothing", transitions(events).isEmpty, "got \(events)")
 }
 
-// 3. Idle → busy: the user started a new turn, so the ready reminder is stale.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .idle],
@@ -191,8 +162,6 @@ do {
     check("idle to busy announces nothing", transitions(events).isEmpty, "got \(events)")
 }
 
-// 4. Busy → idle: the ready reminder, about that session, and carrying the row the island marks and
-//    the title the bubble shows.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .busy],
@@ -210,7 +179,6 @@ do {
     check("busy to idle dismisses nothing", dismissals(events).isEmpty, "got \(events)")
 }
 
-// 5. Idle → waiting: the needs-input reminder, about that session.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .idle],
@@ -227,8 +195,6 @@ do {
     check("idle to waiting dismisses nothing", dismissals(events).isEmpty, "got \(events)")
 }
 
-// 6. Waiting → idle: the reminder is retracted, and no ready reminder replaces it — the session was
-//    already waiting for the user, so going idle is the answer, not news.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .waiting],
@@ -240,7 +206,6 @@ do {
     check("waiting to idle announces no ready transition", transitions(events).isEmpty, "got \(events)")
 }
 
-// 7. A session that left the list: dismissed by its id, carrying the directory it was last seen in.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_gone": .busy],
@@ -254,7 +219,6 @@ do {
           "got \(events)")
 }
 
-// 8. Order: the vanished sessions first, then the visible ones in the monitor's order.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_gone": .busy, "ses_a": .idle],
@@ -266,7 +230,6 @@ do {
             && transitions(Array(events.suffix(1))).count == 1, "got \(events)")
 }
 
-// 9. No status change: nothing is published at all.
 do {
     let events = reminderEvents(
         previousStatus: ["ses_a": .waiting, "ses_b": .busy],
@@ -278,9 +241,6 @@ do {
 
 // MARK: - Bubble layout
 
-// The bubble is the primary surface only while the island is off. With the island also on the bubble is
-// the small marker beside it: the island's rows already name the session, so the card drops its body
-// line and shrinks to one row.
 
 do {
     let layout = bubbleLayout(projectName: "acme", statusWord: "Needs input",
@@ -322,8 +282,6 @@ do {
     check("the dropped body shrinks the card to one row", layout.height == 44, "got \(layout.height)")
 }
 
-// The compact card hugs its title: the icon, both gaps and the ✕ clearance plus the text, clamped
-// between a readable floor and the full card's width.
 do {
     check("the full card is one width", bubbleCardWidth(compact: false, titleWidth: 30) == 340,
           "got \(bubbleCardWidth(compact: false, titleWidth: 30))")
@@ -337,8 +295,6 @@ do {
           "got \(bubbleCardWidth(compact: true, titleWidth: 400))")
 }
 
-// One luminance rule for the card's ink: the label colors and the hairline edge must never disagree
-// about which way the card reads.
 do {
     check("a near-black card reads dark", isDarkCard(NSColor(white: 0.12, alpha: 1)))
     check("a white card reads light", !isDarkCard(.white))
@@ -348,8 +304,6 @@ do {
           isDarkCard(NSColor(deviceRed: 0.4, green: 0.4, blue: 0.4, alpha: 1)))
 }
 
-// Placement: the island owns top center, and a configuration left with nothing falls back to the
-// bottom-right corner rather than showing no bubble.
 do {
     check("island off keeps every configured position",
           bubblePositions([.topCenter], islandEnabled: false) == [.topCenter])
@@ -361,8 +315,6 @@ do {
           bubblePositions([], islandEnabled: true) == [.bottomRight])
 }
 
-// Drop motion: the unprompted card's displacement above its rest frame, as the panel samples it
-// while the card falls in. Read as points, where 0 is the rest frame's top edge.
 do {
     let response = 0.5
     let damping = 0.45
@@ -404,8 +356,6 @@ do {
           islandDropOffset(elapsed: 0.1, distance: 0, response: response, damping: damping) == 0)
 }
 
-// Hop motion: the downward displacement of one hop, out from rest and back, sampled by the panel
-// while an alert card keeps jumping. Read as points below the rest frame.
 do {
     let hopDuration = 0.28
     let travel = 10.0
@@ -434,7 +384,6 @@ do {
           islandHopOffset(elapsed: hopDuration / 2, hopDuration: hopDuration, travel: 0) == 0)
 }
 
-// The pointer dwell that silences an armed alert's hop, and the hop's per-hop duration.
 do {
     check("a pointer that never rested silences nothing",
           !islandHopStopsOnHover(insideSeconds: nil))
@@ -443,6 +392,245 @@ do {
     check("a pointer that rested for the dwell silences the hop",
           islandHopStopsOnHover(insideSeconds: 0.3))
     check("one hop lasts 0.09s", islandHopDuration == 0.09, "got \(islandHopDuration)")
+}
+
+// MARK: - Context usage
+
+do {
+    let noTurn = ContextUsagePresentation(context: nil, warn: 200_000, critical: 400_000)
+    check("no context is the unknown band", noTurn.band == .unknown, "got \(noTurn.band)")
+    check("no context carries the dropdown's no-turn sentence",
+          noTurn.displayText(.percent) == ContextUsagePresentation.noCompletedTurn)
+    let noLimit = ContextUsagePresentation(
+        context: SessionContext(used: 1_000, limit: nil, fraction: nil),
+        warn: 200_000, critical: 400_000)
+    check("an unknown limit is the unknown band", noLimit.band == .unknown, "got \(noLimit.band)")
+    check("an unknown limit carries its own sentence",
+          noLimit.displayText(.percent) == ContextUsagePresentation.unknownLimit)
+    let zeroLimit = ContextUsagePresentation(
+        context: SessionContext(used: 1_000, limit: 0, fraction: nil),
+        warn: 200_000, critical: 400_000)
+    check("a non-positive limit reads as unknown", zeroLimit.band == .unknown, "got \(zeroLimit.band)")
+}
+
+do {
+    func band(_ used: Int) -> ContextBand {
+        ContextUsagePresentation(
+            context: SessionContext(used: used, limit: 500_000,
+                                    fraction: Double(used) / 500_000),
+            warn: 200_000, critical: 400_000).band
+    }
+    check("under the warn count is no band", band(199_999) == .none, "got \(band(199_999))")
+    check("the warn count itself is warn", band(200_000) == .warn, "got \(band(200_000))")
+    check("the critical count itself is critical", band(400_000) == .critical, "got \(band(400_000))")
+    check("only warn and critical are in band",
+          ContextBand.warn.inBand && ContextBand.critical.inBand
+            && !ContextBand.none.inBand && !ContextBand.unknown.inBand)
+    check("out of band draws no glyph",
+          ContextBand.none.glyph == nil && ContextBand.unknown.glyph == nil)
+}
+
+do {
+    let usage = ContextUsagePresentation(
+        context: SessionContext(used: 1_234, limit: 32_000, fraction: 0.04),
+        warn: 20_000, critical: 28_000)
+    check("percent mode is the percent alone", usage.displayText(.percent) == "4%",
+          "got \(usage.displayText(.percent))")
+    check("tokens mode is the compact pair", usage.displayText(.tokens) == "1.2k / 32k tokens",
+          "got \(usage.displayText(.tokens))")
+    check("both modes join on the middot",
+          usage.displayText(.both) == "1.2k / 32k tokens · 4%", "got \(usage.displayText(.both))")
+}
+
+do {
+    check("compact tokens below a thousand are exact", compactTokens(999) == "999")
+    check("compact tokens round to one decimal of a thousand", compactTokens(1_234) == "1.2k",
+          "got \(compactTokens(1_234))")
+    check("a whole thousand drops the decimal", compactTokens(32_000) == "32k",
+          "got \(compactTokens(32_000))")
+    check("a whole million drops the decimal", compactTokens(1_000_000) == "1M",
+          "got \(compactTokens(1_000_000))")
+    check("a part million keeps one decimal", compactTokens(1_500_000) == "1.5M",
+          "got \(compactTokens(1_500_000))")
+}
+
+// MARK: - Time labels
+
+do {
+    check("no minutes is zero minutes", durationText(minutes: 0) == "0m")
+    check("under an hour is minutes", durationText(minutes: 12) == "12m")
+    check("a whole hour drops the minutes", durationText(minutes: 60) == "1h")
+    check("hours and minutes join", durationText(minutes: 336) == "5h36m",
+          "got \(durationText(minutes: 336))")
+}
+
+do {
+    check("no update stamp shows nothing",
+          formatStampLabel(updatedMS: 0, createdMS: 1_000_000, nowMS: 2_000_000) == "")
+    check("an update equal to the creation shows nothing",
+          formatStampLabel(updatedMS: 1_000_000, createdMS: 1_000_000, nowMS: 2_000_000) == "")
+    check("an update within a minute of creation shows nothing",
+          formatStampLabel(updatedMS: 1_059_999, createdMS: 1_000_000, nowMS: 2_000_000) == "")
+    check("the first minute after an update reads now",
+          formatStampLabel(updatedMS: 1_060_000, createdMS: 1_000_000, nowMS: 1_060_000) == "now")
+    check("a later update reads its own age",
+          formatStampLabel(updatedMS: 1_060_000, createdMS: 1_000_000,
+                           nowMS: 1_060_000 + 3 * 60_000) == "3m")
+}
+
+// MARK: - Session identity
+
+do {
+    check("a folder is the directory's last path component",
+          sessionFolderName(for: SessionInfo(id: "ses_1", status: .idle,
+                                             projectDir: "/Users/photon/dev/acme")) == "acme")
+    check("no directory falls back to the id tail",
+          sessionFolderName(for: SessionInfo(id: "ses_a1b2c3", status: .idle, projectDir: "")) == "a1b2c3",
+          "got \(sessionFolderName(for: SessionInfo(id: "ses_a1b2c3", status: .idle, projectDir: "")))")
+    check("the root directory is no folder name",
+          sessionFolderName(for: SessionInfo(id: "ses_a1b2c3", status: .idle, projectDir: "/")) == "a1b2c3")
+    check("no id either is the session fallback",
+          sessionFolderName(for: SessionInfo(id: "", status: .idle, projectDir: "")) == "session")
+}
+
+do {
+    check("a title's whitespace runs collapse to single spaces",
+          flattenedSessionTitle(SessionInfo(id: "s", status: .idle, projectDir: "/p",
+                                            sessionTitle: "  Fix\n the\tparser ")) == "Fix the parser")
+    check("a blank title is no title",
+          flattenedSessionTitle(SessionInfo(id: "s", status: .idle, projectDir: "/p",
+                                            sessionTitle: " \n\t ")) == nil)
+    check("no title is no title",
+          flattenedSessionTitle(SessionInfo(id: "s", status: .idle, projectDir: "/p")) == nil)
+}
+
+// MARK: - Form fields
+
+func formField(_ key: String, _ kind: QuestionFieldKind, _ options: [QuestionOption]) -> QuestionField {
+    QuestionField(key: key, body: key, required: false, kind: kind, options: options,
+                  defaultAnswer: nil)
+}
+
+let optionA = QuestionOption(value: "a", label: "A", detail: nil, isOther: false, flag: nil)
+let optionB = QuestionOption(value: "b", label: "B", detail: nil, isOther: false, flag: nil)
+let optionOther = QuestionOption(value: "", label: islandQuestionOtherLabel, detail: nil,
+                                 isOther: true, flag: nil)
+let optionTrue = QuestionOption(value: "true", label: "Yes", detail: nil, isOther: false, flag: true)
+let optionFalse = QuestionOption(value: "false", label: "No", detail: nil, isOther: false, flag: false)
+
+do {
+    let text = formField("f", .text, [optionA, optionOther])
+    check("a picked option draws the rows", !text.showsTextEntry(answer: .text("a")))
+    check("a typed answer that is not an option draws the text field",
+          text.showsTextEntry(answer: .text("typed")))
+    check("nothing picked draws the rows", !text.showsTextEntry(answer: nil))
+    check("a free-text-only field draws the text field at once",
+          formField("f", .text, [optionOther]).showsTextEntry(answer: nil))
+    check("a list field never draws the text field",
+          !formField("f", .list, [optionA, optionOther]).showsTextEntry(answer: .text("typed")))
+    check("a field with no Other row never draws the text field",
+          !formField("f", .text, [optionA]).showsTextEntry(answer: .text("typed")))
+}
+
+do {
+    let text = formField("f", .text, [optionA])
+    check("a text answer selects its own value", text.isSelected(optionA, answer: .text("a")))
+    check("a text answer selects nothing else", !text.isSelected(optionB, answer: .text("a")))
+    check("a list answer selects each carried value",
+          text.isSelected(optionA, answer: .list(["a", "b"])) && text.isSelected(optionB, answer: .list(["a", "b"])))
+    check("a list answer selects nothing outside it", !text.isSelected(optionB, answer: .list(["a"])))
+    let flag = formField("f", .flag, [optionTrue, optionFalse])
+    check("a boolean answer selects the matching flag",
+          flag.isSelected(optionTrue, answer: .flag(true)) && !flag.isSelected(optionFalse, answer: .flag(true)))
+    check("the Other row is never selected", !text.isSelected(optionOther, answer: .text("")))
+}
+
+func formJson(_ fields: [[String: Any]]) -> PendingQuestion? {
+    pendingQuestion(from: ["id": "frm_1", "sessionID": "ses_1", "fields": fields])
+}
+
+func fieldJson(_ type: String, options: [[String: Any]] = [], _ extra: [String: Any] = [:]) -> [String: Any] {
+    var field: [String: Any] = ["key": "k", "type": type, "options": options]
+    for (key, value) in extra { field[key] = value }
+    return field
+}
+
+func optionJson(_ value: String, label: String? = nil) -> [String: Any] {
+    var option: [String: Any] = ["value": value]
+    if let label { option["label"] = label }
+    return option
+}
+
+do {
+    let field = formJson([fieldJson("string", options: [optionJson("a"), optionJson("b")])])?.fields.first
+    check("an absent custom flag leaves the Other row", field?.options.last?.isOther == true,
+          "got \(String(describing: field?.options))")
+    check("an absent custom flag counts the server's options first",
+          field?.options.count == 3, "got \(String(describing: field?.options.count))")
+    let refused = formJson([fieldJson("string", options: [optionJson("a")], ["custom": false])])?.fields.first
+    check("an explicit false refuses the Other row", refused?.options.last?.isOther == false)
+    let emptyRefused = formJson([fieldJson("string", options: [], ["custom": false])])?.fields.first
+    check("a free-text field with custom refused cannot be drawn", emptyRefused?.kind == .unsupported,
+          "got \(String(describing: emptyRefused?.kind))")
+    let list = formJson([fieldJson("multiselect", options: [optionJson("a")])])?.fields.first
+    check("a multiselect gets the Other row too",
+          list?.kind == .list && list?.options.last?.isOther == true)
+}
+
+do {
+    check("a missing default is no default",
+          formJson([fieldJson("string", options: [optionJson("a")])])?.fields.first?.defaultAnswer == nil)
+    check("a default in the field's own shape is carried",
+          formJson([fieldJson("string", options: [optionJson("a")], ["default": "a"])])?
+            .fields.first?.defaultAnswer == .text("a"))
+    check("a default in the wrong shape is no default",
+          formJson([fieldJson("string", options: [optionJson("a")], ["default": 3])])?
+            .fields.first?.defaultAnswer == nil)
+    check("a boolean default is a flag",
+          formJson([fieldJson("boolean", options: [], ["default": true])])?
+            .fields.first?.defaultAnswer == .flag(true))
+    check("a list default is a list",
+          formJson([fieldJson("multiselect", options: [optionJson("a")], ["default": ["a"]])])?
+            .fields.first?.defaultAnswer == .list(["a"]))
+}
+
+do {
+    check("a number field is named, not dropped",
+          formJson([fieldJson("number", options: [])])?.fields.first?.kind == .unsupported)
+    check("an external field is named, not dropped",
+          formJson([fieldJson("external", options: [])])?.fields.first?.kind == .unsupported)
+    check("a form with an unsupported field is not answerable",
+          formJson([fieldJson("string", options: [optionJson("a")]),
+                    fieldJson("number", options: [])])?.answerable == false)
+    check("a form whose fields are all drawable is answerable",
+          formJson([fieldJson("string", options: [optionJson("a")])])?.answerable == true)
+    let heading = formJson([fieldJson("string", options: [],
+                                     ["description": "  Which\n branch? ", "title": "Branch"])])?
+        .fields.first?.body
+    check("the description wins and its whitespace collapses", heading == "Which branch?",
+          "got \(String(describing: heading))")
+    let titleOnly = formJson([fieldJson("string", options: [], ["title": "Branch"])])?.fields.first?.body
+    check("without a description the title is the heading", titleOnly == "Branch")
+    let keyOnly = formJson([fieldJson("string", options: [])])?.fields.first?.body
+    check("without either the key is the heading", keyOnly == "k")
+    check("a field without a key drops out",
+          formJson([["type": "string", "options": []]]) == nil)
+    check("a form with no fields is no form",
+          formJson([["type": "number"]]) == nil)
+}
+
+// MARK: - Reminder kinds
+
+do {
+    let events = reminderEvents(
+        previousStatus: ["a": .idle, "b": .waiting, "c": .busy, "d": .error, "e": .idle],
+        previousDir: ["a": "/p", "b": "/p", "c": "/p", "d": "/p", "e": "/p"],
+        sessions: [session("a", .waiting), session("b", .idle), session("c", .idle),
+                   session("d", .busy), session("e", .busy)]
+    )
+    let kinds = transitions(events).map(\.kind)
+    check("a transition is only ever waiting or idle", Set(kinds).isSubset(of: [.waiting, .idle]),
+          "got \(kinds)")
 }
 
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
