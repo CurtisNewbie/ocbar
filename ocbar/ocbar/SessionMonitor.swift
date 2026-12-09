@@ -950,9 +950,7 @@ class SessionMonitor {
     nonisolated static func paneShows(_ pane: TmuxPaneRef) -> Bool {
         let out = tmux(["display-message", "-p", "-t", pane.pane,
                         "#{pane_active} #{window_active} #{session_attached}"], socket: pane.socket).out
-        let fields = out.split(separator: " ", omittingEmptySubsequences: true)
-        guard fields.count >= 3 else { return false }
-        return fields[0] == "1" && fields[1] == "1" && (Int(fields[2]) ?? 0) > 0
+        return tmuxPaneShows(displayMessage: out)
     }
 
     private nonisolated static func processTable() -> [TerminalProcess] {

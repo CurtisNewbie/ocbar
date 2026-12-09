@@ -593,6 +593,16 @@ func tmuxPaneShows(_ paneState: TmuxPaneState?) -> Bool {
     return paneState.paneActive && paneState.windowActive && paneState.attachedClients > 0
 }
 
+/// The reveal watcher's one-spawn answer — `display-message -p '#{pane_active} #{window_active}
+/// #{session_attached}'` — as a bool. Split on any whitespace, not on spaces: tmux ends the line
+/// with a newline, and a space-only split leaves `1\n` on the last field, which reads as no
+/// number and turns every showing answer into a false one.
+func tmuxPaneShows(displayMessage: String) -> Bool {
+    let fields = displayMessage.split(whereSeparator: { $0.isWhitespace })
+    guard fields.count >= 3 else { return false }
+    return fields[0] == "1" && fields[1] == "1" && (Int(fields[2]) ?? 0) > 0
+}
+
 /// The fold's arm-time answer: the host, but only for a tmux pane that tmux is showing. Outside
 /// tmux it is nil, so a reminder is never shortened on a guess about which tab is in front.
 func terminalHostAppForFold(clientPID: Int32,
