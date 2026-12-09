@@ -940,9 +940,9 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     // MARK: - Focused fold
 
     /// Opt-in, read at use time: an alert whose session terminal is already showing it is cut to
-    /// `alertFocusedSeconds` instead of the bubble's duration. The other reminders (the bubble's
-    /// full hold, the sound) are untouched — this is only about how long a card the user is
-    /// plausibly looking at anyway stands.
+    /// `alertFocusedSeconds` instead of the bubble's duration, and one the user returns to is
+    /// closed. The sound and a pending question card's own deadline are untouched — this is only
+    /// about how long a card the user is plausibly looking at anyway stands.
     private var alertFocusedFold: Bool {
         UserDefaults.standard.bool(forKey: alertFocusedFoldKey)
     }
@@ -1008,12 +1008,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     }
 
     /// The user brought an app forward while an alert was armed: if it is the app that hosts the
-    /// alert's terminal, they are now looking at the session the card is about. The activation is
-    /// the frontmost half of the check; the pane half is tmux's and is asked again, so bringing
-    /// the terminal forward to a different tab attached to another session cuts nothing.
+    /// alert's terminal, they are now looking at the session the card is about, so the reminder is
+    /// answered by the act of returning. The activation is the frontmost half of the check; the
+    /// pane half is tmux's and is asked again, so bringing the terminal forward to a different tab
+    /// attached to another session closes nothing.
     ///
-    /// `shortenedHold` ignores a request that would land at or later than the armed deadline, so
-    /// repeated activations cannot keep pushing the fold out.
+    /// A cut (`shortenAlert`) is the arm-time effect, when the transition happened in front of the
+    /// user; returning to a reminder that fired elsewhere closes it outright, on both surfaces.
     private func terminalActivated(_ notification: Notification) {
         guard alertFocusedFold, let host = alertHostAppPID, let clientPID = alertClientPID,
               let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
@@ -1029,8 +1030,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             }.value
             guard generation == self.alertFoldGeneration,
                   self.alertFocusedFold, stillHosts == host else { return }
-            self.cutAlertHolds()
+            self.closeAnnouncement()
         }
+    }
+
+    /// The reminder this app armed is answered: the card retracts through its own ending (so a
+    /// pending question card stays and the card hands back to the hover machine) and the bubble
+    /// dismisses. Both are scoped to the announcement's session id and title, so a late resolution
+    /// or a different reminder is untouched.
+    @MainActor
+    private func closeAnnouncement() {
+        if let sessionID = alertSessionID {
+            island.dismissAlert(sessionID: sessionID)
+        }
+        if let title = alertTitle {
+            bubble.dismiss(ifShowing: title)
+        }
+        resetAlertFocus()
     }
 
     @MainActor
