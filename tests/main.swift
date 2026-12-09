@@ -679,27 +679,33 @@ do {
         TmuxPaneState(paneActive: paneActive, windowActive: windowActive,
                       attachedClients: attached, clientTTY: tty)
     }
-    check("a tmux pane that is not the active pane is nil",
+    check("the host resolves even when the pane is not the active pane",
           terminalHostAppPID(clientPID: 100, processes: chain,
-                             paneState: pane(false, true, 1, "ttys002")) == nil)
-    check("a tmux pane in a non-active window is nil",
+                             paneState: pane(false, true, 1, "ttys002")) == 180)
+    check("the host resolves even in a non-active window",
           terminalHostAppPID(clientPID: 100, processes: chain,
-                             paneState: pane(true, false, 1, "ttys002")) == nil)
-    check("a tmux pane with no attached client is nil",
+                             paneState: pane(true, false, 1, "ttys002")) == 180)
+    check("the host resolves with no attached client",
           terminalHostAppPID(clientPID: 100, processes: chain,
-                             paneState: pane(true, true, 0, "ttys002")) == nil)
+                             paneState: pane(true, true, 0, "ttys002")) == 180)
     check("a tmux pane without an answer from tmux is nil",
           terminalHostAppPID(clientPID: 100, processes: chain, paneState: nil) == nil)
-    check("a showing pane with no attached client tty is nil",
+    check("a pane with no attached client tty is nil",
           terminalHostAppPID(clientPID: 100, processes: chain,
                              paneState: pane(true, true, 1, nil)) == nil)
-    check("a showing pane whose client tty no process holds is nil",
+    check("a pane whose client tty no process holds is nil",
           terminalHostAppPID(clientPID: 100, processes: chain,
                              paneState: pane(true, true, 1, "ttys009")) == nil)
     check("a showing pane resolves the app through the attached client's chain",
           terminalHostAppPID(clientPID: 100, processes: chain,
                              paneState: pane(true, true, 1, "ttys002")) == 180,
           "got \(String(describing: terminalHostAppPID(clientPID: 100, processes: chain, paneState: pane(true, true, 1, "ttys002"))))")
+    check("showing needs the active pane, the active window and an attached client",
+          tmuxPaneShows(pane(true, true, 1, nil)))
+    check("an inactive pane is not showing", !tmuxPaneShows(pane(false, true, 1, nil)))
+    check("a non-active window is not showing", !tmuxPaneShows(pane(true, false, 1, nil)))
+    check("a pane with no attached client is not showing", !tmuxPaneShows(pane(true, true, 0, nil)))
+    check("tmux answering nothing is not showing", !tmuxPaneShows(nil))
 }
 
 do {
@@ -751,6 +757,10 @@ do {
     check("the fold answers the app for a tmux pane that is showing",
           terminalHostAppForFold(clientPID: 100, processes: inside, paneState: showing) == 180,
           "got \(String(describing: terminalHostAppForFold(clientPID: 100, processes: inside, paneState: showing)))")
+    let hidden = TmuxPaneState(paneActive: true, windowActive: false,
+                               attachedClients: 1, clientTTY: "ttys002")
+    check("the fold is nil for a pane tmux is not showing",
+          terminalHostAppForFold(clientPID: 100, processes: inside, paneState: hidden) == nil)
 }
 
 do {

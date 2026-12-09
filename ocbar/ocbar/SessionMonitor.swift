@@ -734,6 +734,14 @@ class SessionMonitor {
         let socket: String?
     }
 
+    /// The terminal that hosts a client, and whether tmux is showing its pane right now. The two
+    /// facts travel together because they are read from the same snapshot, but only the arm-time
+    /// cut needs both; the host is remembered even while the pane is hidden.
+    struct TerminalHost {
+        let appPID: pid_t?
+        let isShowing: Bool
+    }
+
     private nonisolated static func sessionID(fromArgv argv: String) -> String? {
         let tokens = argv.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
         var i = 0
@@ -897,24 +905,31 @@ class SessionMonitor {
 
     // MARK: - Terminal host
 
-    /// The **application** that owns the terminal client `pid` runs in, and only when that
-    /// terminal is actually showing the session — otherwise nil.
+    /// The **application** that owns the terminal client `pid` runs in, plus whether tmux is
+    /// showing that client's pane. Only tmux sessions are ever answered: outside tmux there is no
+    /// pane to ask, and "the terminal app is in front" alone would claim a session in a background
+    /// tab is seen.
     ///
-    /// Only tmux sessions are ever answered: outside tmux there is no pane to ask, and "the
-    /// terminal app is in front" alone would claim a session in a background tab is seen. The
-    /// facts are built here — one `ps` table, and tmux asked for its raw pane facts — and the
-    /// decision is `terminalHostAppForFold(clientPID:processes:paneState:)` in `Models.swift`, so
-    /// the pane gate, the tmux-only rule and the process walk are pinned by the pure test runner.
+    /// `appPID` is resolved **even while the pane is hidden** — an alert can fire with its session
+    /// in a background tmux window, and the app has to be remembered so a later switch to that
+    /// window can be noticed (`paneShows` is the watcher's one-spawn query). `isShowing` is the
+    /// same snapshot's pane gate, for the arm-time cut.
+    ///
+    /// The facts are built here — one `ps` table, and tmux asked for its raw pane facts — and the
+    /// decisions are `terminalHostAppPID` and `tmuxPaneShows` in `Models.swift`, so the pane gate,
+    /// the tmux-only rule and the process walk are pinned by the pure test runner.
     ///
     /// The binding's recorded pane is used when it has one — the plugin publishes it, so tmux need
     /// not be asked which pane the client's tty belongs to — and its socket comes along so a
     /// second server cannot answer for the wrong one. A binding from before those fields existed
     /// falls back to the client's tty. Off the main thread by construction: callers run it detached.
-    nonisolated static func terminalHostApp(forClient pid: Int32, pane: TmuxPaneRef?) -> pid_t? {
+    nonisolated static func terminalHost(forClient pid: Int32, pane: TmuxPaneRef?) -> TerminalHost {
         let table = processTable()
-        // The wrapper repeats this walk, but the guard is what keeps tmux from being spawned at
-        // all for a client that is not in a pane.
-        guard isTmuxClient(pid, processes: table) else { return nil }
+        // The tmux-only rule is repeated inside the pure rule, but this guard is what keeps tmux
+        // from being spawned at all for a client that is not in a pane.
+        guard isTmuxClient(pid, processes: table) else {
+            return TerminalHost(appPID: nil, isShowing: false)
+        }
         let paneState: TmuxPaneState?
         if let pane {
             paneState = tmuxPaneState(pane: pane.pane, socket: pane.socket)
@@ -923,7 +938,21 @@ class SessionMonitor {
         } else {
             paneState = nil
         }
-        return terminalHostAppForFold(clientPID: pid, processes: table, paneState: paneState)
+        return TerminalHost(
+            appPID: terminalHostAppPID(clientPID: pid, processes: table, paneState: paneState),
+            isShowing: tmuxPaneShows(paneState)
+        )
+    }
+
+    /// Whether tmux is showing `pane` right now, in **one** spawn: the reveal watcher's query.
+    /// Any failure — no tmux, no server, a pane that vanished — answers false and the reminder
+    /// keeps its hold.
+    nonisolated static func paneShows(_ pane: TmuxPaneRef) -> Bool {
+        let out = tmux(["display-message", "-p", "-t", pane.pane,
+                        "#{pane_active} #{window_active} #{session_attached}"], socket: pane.socket).out
+        let fields = out.split(separator: " ", omittingEmptySubsequences: true)
+        guard fields.count >= 3 else { return false }
+        return fields[0] == "1" && fields[1] == "1" && (Int(fields[2]) ?? 0) > 0
     }
 
     private nonisolated static func processTable() -> [TerminalProcess] {

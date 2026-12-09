@@ -64,6 +64,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     /// a cut reaches only the card and marker that are still showing *this* alert.
     private var alertSessionID: String?
     private var alertTitle: String?
+    /// The pane the announcement's client runs in, as the monitor last saw it: the reveal watcher's
+    /// target, and nil for a binding that predates the pane fields.
+    private var alertPane: SessionMonitor.TmuxPaneRef?
+    /// The 1s look for the tmux window/pane switch that an app activation cannot see, and the
+    /// in-flight guard that keeps a slow tmux query from stacking up behind the tick.
+    private var revealTimer: Timer?
+    private var revealMisses = 0
+    private var revealCheckInFlight = false
     /// Bumped on every arm, dismissal and switch-off. A resolution that finishes after any of
     /// those is stale and applies to nothing, so a late answer cannot cut a hold it is not about.
     private var alertFoldGeneration = 0
@@ -83,7 +91,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     /// Opt-in: cut an alert's holds short when the terminal hosting the session is showing it.
     /// Off by default — the check can only claim "the app is in front and tmux shows this pane",
     /// never which *tab* across different tmux sessions is in front (see
-    /// `SessionMonitor.terminalHostApp(forClient:pane:)`).
+    /// `SessionMonitor.terminalHost(forClient:pane:)`).
     private let alertFocusedFoldKey = "ocbar.alertFocusedFold"
     private let questionsKey = "ocbar.questions"
     private let defaultBubbleSeconds = 10
@@ -971,7 +979,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     ///
     /// **The check has two halves, and both must hold:** the app hosting the session's terminal is
     /// `NSWorkspace.frontmostApplication`, and tmux says the client's pane is the one being shown
-    /// (`SessionMonitor.terminalHostApp(forClient:pane:)`). A session outside tmux is never
+    /// (`SessionMonitor.terminalHost(forClient:pane:)`). A session outside tmux is never
     /// shortened; the tab across different tmux sessions is the residual
     /// `docs/session-monitoring.md` owns.
     ///
@@ -990,28 +998,36 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             guard let self else { return }
             // The pane is main-actor state; read it before the walk leaves the main thread.
             let pane = self.monitor.tmuxPane(forClient: clientPID)
+            self.alertPane = pane
             let host = await Task.detached(priority: .utility) {
-                SessionMonitor.terminalHostApp(forClient: clientPID, pane: pane)
+                SessionMonitor.terminalHost(forClient: clientPID, pane: pane)
             }.value
             self.alertHostResolved(host, clientPID: clientPID, generation: generation)
         }
     }
 
     @MainActor
-    private func alertHostResolved(_ host: pid_t?, clientPID: Int32, generation: Int) {
+    private func alertHostResolved(_ host: SessionMonitor.TerminalHost, clientPID: Int32, generation: Int) {
         guard generation == alertFoldGeneration else { return }
-        alertHostAppPID = host
+        // The host is remembered even when the pane is hidden: that is what lets a later switch to
+        // its tmux window be noticed.
+        alertHostAppPID = host.appPID
         alertClientPID = clientPID
-        guard alertFocusedFold, let host,
-              NSWorkspace.shared.frontmostApplication?.processIdentifier == host else { return }
-        cutAlertHolds()
+        let seenNow = host.isShowing
+            && NSWorkspace.shared.frontmostApplication?.processIdentifier == host.appPID
+        if seenNow {
+            // The transition happened in front of the user: the short hold is the whole effect.
+            cutAlertHolds()
+        } else {
+            startRevealWatcher()
+        }
     }
 
     /// The user brought an app forward while an alert was armed: if it is the app that hosts the
-    /// alert's terminal, they are now looking at the session the card is about, so the reminder is
-    /// answered by the act of returning. The activation is the frontmost half of the check; the
-    /// pane half is tmux's and is asked again, so bringing the terminal forward to a different tab
-    /// attached to another session closes nothing.
+    /// alert's terminal and tmux is showing the pane, they are now looking at the session the card
+    /// is about, so the reminder is answered by the act of returning. The activation is the
+    /// frontmost half of the check; the pane half is tmux's and is asked again, so bringing the
+    /// terminal forward to a different tab attached to another session closes nothing.
     ///
     /// A cut (`shortenAlert`) is the arm-time effect, when the transition happened in front of the
     /// user; returning to a reminder that fired elsewhere closes it outright, on both surfaces.
@@ -1025,11 +1041,12 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
             // The full check again, tmux included: the event establishes which app is in front,
             // and tmux still has to say its pane is the one being shown.
             let pane = self.monitor.tmuxPane(forClient: clientPID)
-            let stillHosts = await Task.detached(priority: .utility) {
-                SessionMonitor.terminalHostApp(forClient: clientPID, pane: pane)
+            self.alertPane = pane
+            let result = await Task.detached(priority: .utility) {
+                SessionMonitor.terminalHost(forClient: clientPID, pane: pane)
             }.value
             guard generation == self.alertFoldGeneration,
-                  self.alertFocusedFold, stillHosts == host else { return }
+                  self.alertFocusedFold, result.isShowing, result.appPID == host else { return }
             self.closeAnnouncement()
         }
     }
@@ -1049,6 +1066,67 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         resetAlertFocus()
     }
 
+    /// Whether the announcement the tracker holds is still on a surface. The watcher's stop
+    /// condition, and the reason a closed or answered reminder costs nothing afterwards.
+    @MainActor
+    private var announcementIsUp: Bool {
+        if let sessionID = alertSessionID, island.isAlertArmed(sessionID: sessionID) { return true }
+        if let title = alertTitle, bubble.currentTitle == title { return true }
+        return false
+    }
+
+    /// Watch for the user coming back **without** an app activation: switching to the session's
+    /// tmux window or pane inside an already-frontmost terminal is a tmux event, not an app one,
+    /// so it is polled at 1s. The tick is nearly free: `frontmostApplication` is checked first and
+    /// the one-spawn tmux query runs only while that terminal is in front. Not started when the
+    /// alert was seen as it happened — that case is the 2s cut, not a close.
+    private func startRevealWatcher() {
+        stopRevealWatcher()
+        guard alertFocusedFold, alertHostAppPID != nil, alertPane != nil else { return }
+        revealMisses = 0
+        let timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in self?.revealTick() }
+        }
+        timer.tolerance = 0.2
+        revealTimer = timer
+    }
+
+    @MainActor
+    private func revealTick() {
+        guard alertFocusedFold, let host = alertHostAppPID, let pane = alertPane else {
+            stopRevealWatcher()
+            return
+        }
+        // A tick or two of grace while the surfaces arm; then the announcement is gone and there
+        // is nothing left to reveal.
+        guard announcementIsUp else {
+            revealMisses += 1
+            if revealMisses >= 3 { stopRevealWatcher() }
+            return
+        }
+        revealMisses = 0
+        guard !revealCheckInFlight else { return }
+        guard NSWorkspace.shared.frontmostApplication?.processIdentifier == host else { return }
+        let generation = alertFoldGeneration
+        revealCheckInFlight = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let shows = await Task.detached(priority: .utility) {
+                SessionMonitor.paneShows(pane)
+            }.value
+            self.revealCheckInFlight = false
+            guard generation == self.alertFoldGeneration, self.alertFocusedFold else { return }
+            if shows { self.closeAnnouncement() }
+        }
+    }
+
+    private func stopRevealWatcher() {
+        revealTimer?.invalidate()
+        revealTimer = nil
+        revealMisses = 0
+        revealCheckInFlight = false
+    }
+
     @MainActor
     private func cutAlertHolds() {
         let seconds = alertFocusedSeconds
@@ -1065,11 +1143,13 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     /// Forget the armed alert's card identity and terminal, and invalidate any resolution still in
     /// flight. Called on every arm, on dismissal, and when the setting is switched off.
     private func resetAlertFocus() {
+        stopRevealWatcher()
         alertFoldGeneration &+= 1
         alertHostAppPID = nil
         alertClientPID = nil
         alertSessionID = nil
         alertTitle = nil
+        alertPane = nil
     }
 
     // MARK: - Alert playback

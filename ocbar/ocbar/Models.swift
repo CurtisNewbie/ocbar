@@ -550,21 +550,22 @@ func isTmuxClient(_ clientPID: Int32, processes: [TerminalProcess]) -> Bool {
         .contains { ($0.comm as NSString).lastPathComponent == "tmux" } ?? false
 }
 
-/// The **application** that owns the terminal client `clientPID` runs in, and only when that
-/// terminal is actually showing the session — otherwise nil.
+/// The **application** that owns the terminal client `clientPID` runs in, or nil when its chain
+/// never reaches a bundle.
 ///
 /// This is the pure decision core: a process table and tmux's raw pane facts are handed in,
-/// nothing is spawned and no AppKit is touched. `SessionMonitor.terminalHostApp` builds the
-/// facts, and `terminalHostAppForFold` adds the tmux-only rule on top.
+/// nothing is spawned and no AppKit is touched. `SessionMonitor.terminalHost` builds the facts.
 ///
-/// **The pane half is load-bearing.** The pane must be the active pane of the active window with
-/// a client attached; without that gate the check is "the terminal app is in front", and since
-/// every pane shares the app, a session in a background window would read as seen. The walk is
-/// the ppid chain, with one hop for tmux: a pane's shell hangs off the daemonized server, and the
-/// terminal is a parent of the attached **client**, so the walk continues from whichever process
-/// holds `clientTTY`. The first ancestor that is a bundled application's main executable is the
-/// terminal; matching the bundle layout keeps this free of LaunchServices, and `login`, the shell
-/// and `tmux` themselves cannot be mistaken for one.
+/// The host is resolved **whether or not the pane is showing**: an alert can fire while its
+/// session sits in a background tmux window, and the app must still be remembered so a later
+/// switch to that window can be noticed. What the pane shows is `tmuxPaneShows`, and the fold's
+/// arm-time rule (`terminalHostAppForFold`) requires both.
+///
+/// The walk is the ppid chain, with one hop for tmux: a pane's shell hangs off the daemonized
+/// server, and the terminal is a parent of the attached **client**, so the walk continues from
+/// whichever process holds `clientTTY`. The first ancestor that is a bundled application's main
+/// executable is the terminal; matching the bundle layout keeps this free of LaunchServices, and
+/// `login`, the shell and `tmux` themselves cannot be mistaken for one.
 ///
 /// The tab across different tmux sessions is the residual that `docs/session-monitoring.md` owns.
 func terminalHostAppPID(clientPID: Int32,
@@ -576,7 +577,6 @@ func terminalHostAppPID(clientPID: Int32,
 
     if chain.contains(where: { ($0.comm as NSString).lastPathComponent == "tmux" }) {
         guard let paneState,
-              paneState.paneActive, paneState.windowActive, paneState.attachedClients > 0,
               let clientTTY = paneState.clientTTY,
               let holder = processes.first(where: { $0.tty == clientTTY }),
               let clientChain = terminalAncestors(of: holder.pid, in: table) else { return nil }
@@ -585,12 +585,20 @@ func terminalHostAppPID(clientPID: Int32,
     return chain.first { $0.comm.contains(".app/Contents/MacOS/") }?.pid
 }
 
-/// The fold's answer for a client, with the tmux-only rule applied: nil outside tmux, so the
-/// reminder is never shortened on a guess about which tab is in front.
+/// tmux's own view state for a pane: it is the active pane of its active window, with at least
+/// one client attached. Any of the three failing means the session is not on screen, whatever the
+/// terminal application is doing — the whole reason the pane half exists.
+func tmuxPaneShows(_ paneState: TmuxPaneState?) -> Bool {
+    guard let paneState else { return false }
+    return paneState.paneActive && paneState.windowActive && paneState.attachedClients > 0
+}
+
+/// The fold's arm-time answer: the host, but only for a tmux pane that tmux is showing. Outside
+/// tmux it is nil, so a reminder is never shortened on a guess about which tab is in front.
 func terminalHostAppForFold(clientPID: Int32,
                             processes: [TerminalProcess],
                             paneState: TmuxPaneState?) -> Int32? {
-    guard isTmuxClient(clientPID, processes: processes) else { return nil }
+    guard isTmuxClient(clientPID, processes: processes), tmuxPaneShows(paneState) else { return nil }
     return terminalHostAppPID(clientPID: clientPID, processes: processes, paneState: paneState)
 }
 
