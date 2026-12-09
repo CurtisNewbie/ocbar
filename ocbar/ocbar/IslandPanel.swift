@@ -379,8 +379,6 @@ final class IslandPanel {
         hopSilenced = false
         hoverInsideSince = nil
         cancelPending()
-        // The alert's one-shot, at an absolute deadline: `shortenAlert(to:)` re-arms this same
-        // shot, so the deadline is kept rather than the duration.
         armAlert(until: Date().addingTimeInterval(max(seconds, alertMinimumSeconds)))
         let contentChanged = refoldCard()
         let chromeChanged = syncActionRow()
@@ -450,10 +448,6 @@ final class IslandPanel {
     private var alertGeneration = 0
     private var alertWork: DispatchWorkItem?
 
-    /// When `alertWork` is due. Kept beside the work item because a hold can be **shortened** after
-    /// it is armed (`shortenAlert(to:)`, the terminal was already showing the session) and a second
-    /// request must not extend the hold it already applied — the clock, not the second request,
-    /// decides. `distantPast` while nothing is armed.
     private var alertDeadline = Date.distantPast
 
     private var dropWork: Timer?
@@ -475,9 +469,6 @@ final class IslandPanel {
 
     private var alertArmed: Bool { alert != nil }
 
-    /// The session the armed alert is about, or nil while nothing is armed. The reminder's cut is
-    /// scoped to it: a resolution that lands after the alert ended, or after another armed, has
-    /// no card to shorten.
     var armedAlertSessionID: String? { alert?.sessionID }
 
     private let islandDropResponse: TimeInterval = 0.5
@@ -1489,8 +1480,6 @@ final class IslandPanel {
 
     // MARK: - Alert
 
-    /// Arm the alert's one-shot at an absolute deadline. The deadline is stored rather than the
-    /// duration because `shortenAlert(to:)` re-arms this same shot against it.
     private func armAlert(until target: Date) {
         alertWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
@@ -1502,19 +1491,6 @@ final class IslandPanel {
         DispatchQueue.main.asyncAfter(deadline: .now() + max(target.timeIntervalSinceNow, 0), execute: work)
     }
 
-    /// Cut the alert's hold to `seconds` **from now**, because the user is already looking at the
-    /// terminal this alert is about — they saw the transition in the terminal itself, so the card
-    /// does not have to stand for the bubble's full duration to be noticed.
-    ///
-    /// **Only ever shortens, and only while an alert is armed.** `shortenedHold` owns the rule: the
-    /// caller can be an app activation that fires more than once (bring the terminal forward, click
-    /// in it, come back), and a naive re-arm would push the fold out on every one of them, so a
-    /// request that would land at or later than the armed deadline is ignored.
-    ///
-    /// It deliberately touches neither `alert`, nor `alertGeneration`, nor the rows: nothing about
-    /// *what* the card says changed, only how long it stays. Bumping the generation would replay
-    /// the row's pop (which is keyed on it), and re-deriving the fold would be `clearAlert`/`alert`'s
-    /// job, not this one's.
     func shortenAlert(to seconds: TimeInterval) {
         guard alertArmed,
               let target = shortenedHold(armed: alertDeadline, now: Date(),
@@ -3949,17 +3925,10 @@ final class IslandHost {
         for panel in panels { panel.retractAlert(sessionID: sessionID) }
     }
 
-    /// The alert's session terminal was already showing it when the alert fired, or came to the
-    /// front while the alert was up: every screen's hold is cut short
-    /// (`IslandPanel.shortenAlert(to:)`), on the same fan-out as the alert itself — the reminder is
-    /// shown on every screen, so the user having seen it on one is the whole of the reason to let
-    /// it go early. A panel with no armed alert ignores the request.
     func shortenAlert(to seconds: TimeInterval) {
         for panel in panels { panel.shortenAlert(to: seconds) }
     }
 
-    /// Whether any screen's panel is holding the alert for `sessionID`. The cut is scoped to its
-    /// announcement, so a late answer after the alert ended or another armed cuts nothing.
     func isAlertArmed(sessionID: String) -> Bool {
         panels.contains { $0.armedAlertSessionID == sessionID }
     }

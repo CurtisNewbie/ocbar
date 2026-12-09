@@ -415,13 +415,6 @@ func reminderEvents(
 
 // MARK: - Alert hold
 
-/// The deadline an armed hold keeps when a shorter one is requested, or nil to leave it alone.
-///
-/// Only ever moves a deadline **earlier**. `armed` is the deadline already booked, so a request
-/// that would land at or after it is a no-op: the caller can be an app activation that fires
-/// repeatedly (bring the terminal forward, click in it, come back) and a naive re-arm would push
-/// the fold out on every one of them. `minimum` is the same floor the arm itself applies, so a
-/// caller cannot request a hold shorter than the surface allows.
 func shortenedHold(armed: Date, now: Date, requested: TimeInterval, minimum: TimeInterval) -> Date? {
     let target = now.addingTimeInterval(max(requested, minimum))
     return target < armed ? target : nil
@@ -529,9 +522,6 @@ struct TerminalProcess: Equatable {
     let comm: String
 }
 
-/// What tmux says about the pane a client runs in: the three raw view facts and the tty of an
-/// attached client (the terminal surface's own tty). "Showing" is the fold's decision, not
-/// tmux's: it is the active pane of the active window with at least one client attached.
 struct TmuxPaneState: Equatable {
     let paneActive: Bool
     let windowActive: Bool
@@ -539,10 +529,6 @@ struct TmuxPaneState: Equatable {
     let clientTTY: String?
 }
 
-/// Whether the client runs inside a tmux pane, read off its ancestor chain: a pane's shell is a
-/// child of the tmux *server*, so the server appears in the chain even though the client's own
-/// ppid chain never reaches the terminal. Outside tmux there is no pane to ask, and the fold's
-/// answer is "not showing" rather than a guess from the frontmost application.
 func isTmuxClient(_ clientPID: Int32, processes: [TerminalProcess]) -> Bool {
     var table: [Int32: TerminalProcess] = [:]
     for process in processes { table[process.pid] = process }
@@ -550,24 +536,6 @@ func isTmuxClient(_ clientPID: Int32, processes: [TerminalProcess]) -> Bool {
         .contains { ($0.comm as NSString).lastPathComponent == "tmux" } ?? false
 }
 
-/// The **application** that owns the terminal client `clientPID` runs in, or nil when its chain
-/// never reaches a bundle.
-///
-/// This is the pure decision core: a process table and tmux's raw pane facts are handed in,
-/// nothing is spawned and no AppKit is touched. `SessionMonitor.terminalHost` builds the facts.
-///
-/// The host is resolved **whether or not the pane is showing**: an alert can fire while its
-/// session sits in a background tmux window, and the app must still be remembered so a later
-/// switch to that window can be noticed. What the pane shows is `tmuxPaneShows`, and the fold's
-/// arm-time rule (`terminalHostAppForFold`) requires both.
-///
-/// The walk is the ppid chain, with one hop for tmux: a pane's shell hangs off the daemonized
-/// server, and the terminal is a parent of the attached **client**, so the walk continues from
-/// whichever process holds `clientTTY`. The first ancestor that is a bundled application's main
-/// executable is the terminal; matching the bundle layout keeps this free of LaunchServices, and
-/// `login`, the shell and `tmux` themselves cannot be mistaken for one.
-///
-/// The tab across different tmux sessions is the residual that `docs/session-monitoring.md` owns.
 func terminalHostAppPID(clientPID: Int32,
                         processes: [TerminalProcess],
                         paneState: TmuxPaneState?) -> Int32? {
@@ -585,26 +553,17 @@ func terminalHostAppPID(clientPID: Int32,
     return chain.first { $0.comm.contains(".app/Contents/MacOS/") }?.pid
 }
 
-/// tmux's own view state for a pane: it is the active pane of its active window, with at least
-/// one client attached. Any of the three failing means the session is not on screen, whatever the
-/// terminal application is doing — the whole reason the pane half exists.
 func tmuxPaneShows(_ paneState: TmuxPaneState?) -> Bool {
     guard let paneState else { return false }
     return paneState.paneActive && paneState.windowActive && paneState.attachedClients > 0
 }
 
-/// The reveal watcher's one-spawn answer — `display-message -p '#{pane_active} #{window_active}
-/// #{session_attached}'` — as a bool. Split on any whitespace, not on spaces: tmux ends the line
-/// with a newline, and a space-only split leaves `1\n` on the last field, which reads as no
-/// number and turns every showing answer into a false one.
 func tmuxPaneShows(displayMessage: String) -> Bool {
     let fields = displayMessage.split(whereSeparator: { $0.isWhitespace })
     guard fields.count >= 3 else { return false }
     return fields[0] == "1" && fields[1] == "1" && (Int(fields[2]) ?? 0) > 0
 }
 
-/// The fold's arm-time answer: the host, but only for a tmux pane that tmux is showing. Outside
-/// tmux it is nil, so a reminder is never shortened on a guess about which tab is in front.
 func terminalHostAppForFold(clientPID: Int32,
                             processes: [TerminalProcess],
                             paneState: TmuxPaneState?) -> Int32? {
@@ -612,7 +571,6 @@ func terminalHostAppForFold(clientPID: Int32,
     return terminalHostAppPID(clientPID: clientPID, processes: processes, paneState: paneState)
 }
 
-/// `pid` and its parents, nearest first. Capped, because a ppid cycle would spin here forever.
 private func terminalAncestors(of pid: Int32,
                                in table: [Int32: TerminalProcess]) -> [TerminalProcess]? {
     var chain: [TerminalProcess] = []

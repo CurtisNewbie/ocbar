@@ -734,9 +734,6 @@ class SessionMonitor {
         let socket: String?
     }
 
-    /// The terminal that hosts a client, and whether tmux is showing its pane right now. The two
-    /// facts travel together because they are read from the same snapshot, but only the arm-time
-    /// cut needs both; the host is remembered even while the pane is hidden.
     struct TerminalHost {
         let appPID: pid_t?
         let isShowing: Bool
@@ -905,28 +902,8 @@ class SessionMonitor {
 
     // MARK: - Terminal host
 
-    /// The **application** that owns the terminal client `pid` runs in, plus whether tmux is
-    /// showing that client's pane. Only tmux sessions are ever answered: outside tmux there is no
-    /// pane to ask, and "the terminal app is in front" alone would claim a session in a background
-    /// tab is seen.
-    ///
-    /// `appPID` is resolved **even while the pane is hidden** — an alert can fire with its session
-    /// in a background tmux window, and the app has to be remembered so a later switch to that
-    /// window can be noticed (`paneShows` is the watcher's one-spawn query). `isShowing` is the
-    /// same snapshot's pane gate, for the arm-time cut.
-    ///
-    /// The facts are built here — one `ps` table, and tmux asked for its raw pane facts — and the
-    /// decisions are `terminalHostAppPID` and `tmuxPaneShows` in `Models.swift`, so the pane gate,
-    /// the tmux-only rule and the process walk are pinned by the pure test runner.
-    ///
-    /// The binding's recorded pane is used when it has one — the plugin publishes it, so tmux need
-    /// not be asked which pane the client's tty belongs to — and its socket comes along so a
-    /// second server cannot answer for the wrong one. A binding from before those fields existed
-    /// falls back to the client's tty. Off the main thread by construction: callers run it detached.
     nonisolated static func terminalHost(forClient pid: Int32, pane: TmuxPaneRef?) -> TerminalHost {
         let table = processTable()
-        // The tmux-only rule is repeated inside the pure rule, but this guard is what keeps tmux
-        // from being spawned at all for a client that is not in a pane.
         guard isTmuxClient(pid, processes: table) else {
             return TerminalHost(appPID: nil, isShowing: false)
         }
@@ -944,9 +921,6 @@ class SessionMonitor {
         )
     }
 
-    /// Whether tmux is showing `pane` right now, in **one** spawn: the reveal watcher's query.
-    /// Any failure — no tmux, no server, a pane that vanished — answers false and the reminder
-    /// keeps its hold.
     nonisolated static func paneShows(_ pane: TmuxPaneRef) -> Bool {
         let out = tmux(["display-message", "-p", "-t", pane.pane,
                         "#{pane_active} #{window_active} #{session_attached}"], socket: pane.socket).out
@@ -956,11 +930,8 @@ class SessionMonitor {
     private nonisolated static func processTable() -> [TerminalProcess] {
         var table: [TerminalProcess] = []
         for line in runShell("ps -Ao pid=,ppid=,tty=,comm=").split(separator: "\n") {
-            // `comm` can hold spaces (`Google Chrome Helper`), so it takes the rest of the line.
             let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
             guard fields.count == 4, let pid = Int32(fields[0]), let ppid = Int32(fields[1]) else { continue }
-            // `ps` pads its columns, and the remainder taken past `maxSplits` keeps that padding —
-            // without the trim, `comm` reads "      tmux" and matches no bundle path.
             table.append(TerminalProcess(pid: pid, ppid: ppid,
                                          tty: fields[2].trimmingCharacters(in: .whitespaces),
                                          comm: fields[3].trimmingCharacters(in: .whitespaces)))
@@ -968,14 +939,6 @@ class SessionMonitor {
         return table
     }
 
-    /// The raw facts about one pane: whether it is the active pane, whether its window is active,
-    /// how many clients are attached, and the tty of a client attached to its session. The fold
-    /// decides what "showing" means; collapsing them here would put the rule outside the seam.
-    ///
-    /// The pane is named by id when the binding carried one, and by its tty otherwise (the client
-    /// inherits the pane's tty, so it is the pane's tty as `ps` prints it). The client's tty comes
-    /// back because it is the only route to the app: the pane's shell hangs off the daemonized
-    /// tmux server, and the terminal is a parent of the attached **client**.
     private nonisolated static func tmuxPaneState(pane: String?, tty: String? = nil,
                                                   socket: String?) -> TmuxPaneState? {
         let panes = tmux(["list-panes", "-a", "-F",
@@ -1002,7 +965,6 @@ class SessionMonitor {
         for line in clients.split(separator: "\n") {
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             guard fields.count >= 2, fields[1] == session else { continue }
-            // `/dev/ttys000` → `ttys000`, the form `ps` prints.
             clientTTY = (String(fields[0]) as NSString).lastPathComponent
             break
         }

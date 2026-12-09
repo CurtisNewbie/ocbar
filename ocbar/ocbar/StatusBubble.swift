@@ -15,8 +15,6 @@ class StatusBubble {
     private var closeButtons: [PanelKey: CloseButton] = [:]
     private var dismissWork: DispatchWorkItem?
 
-    /// When the showing bubble's `dismissWork` is due, so a cut request can be compared against it:
-    /// a shorter request re-arms the same shot, and anything that would land later is ignored.
     private var dismissDeadline = Date.distantPast
     private let bounceClearance: CGFloat = 6
     private let titleFont = NSFont.systemFont(ofSize: 14, weight: .semibold)
@@ -147,12 +145,6 @@ class StatusBubble {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
-    /// Cut the showing announcement's hold to `seconds` from now, because the user is already
-    /// looking at the terminal the reminder is about. `shortenedHold` owns the rule, and it is the
-    /// same rule the island's alert uses: a request that is not strictly earlier than what remains
-    /// is ignored, so repeated activations cannot keep a bubble alive.
-    ///
-    /// A no-op with nothing showing — the bubble is not armed here, so a cut cannot re-pop it.
     func shorten(to seconds: TimeInterval) {
         guard currentTitle != nil,
               let target = shortenedHold(armed: dismissDeadline, now: Date(),
@@ -180,8 +172,6 @@ class StatusBubble {
     }
 
     private func dismissAll() {
-        // Nothing is showing any more, so the "nothing showing" guards see the truth even before
-        // the deadline is consulted.
         currentTitle = nil
         for panel in panels.values {
             NSAnimationContext.runAnimationGroup({ ctx in

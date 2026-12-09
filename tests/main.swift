@@ -706,8 +706,6 @@ do {
     check("a non-active window is not showing", !tmuxPaneShows(pane(true, false, 1, nil)))
     check("a pane with no attached client is not showing", !tmuxPaneShows(pane(true, true, 0, nil)))
     check("tmux answering nothing is not showing", !tmuxPaneShows(nil))
-    // The watcher's one-spawn answer arrives with a trailing newline; a space-only split would
-    // leave "1\n" on the attached-clients field and read the showing answer as not showing.
     check("a showing display-message answer parses with its trailing newline",
           tmuxPaneShows(displayMessage: "1 1 1\n"))
     check("an inactive window in the display-message answer is not showing",
