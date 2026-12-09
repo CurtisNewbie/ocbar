@@ -633,5 +633,170 @@ do {
           "got \(kinds)")
 }
 
+// MARK: - Terminal host detection
+
+let ghostty = "/Applications/Ghostty.app/Contents/MacOS/ghostty"
+
+func proc(_ pid: Int32, _ ppid: Int32, tty: String = "??", comm: String = "/usr/bin/some") -> TerminalProcess {
+    TerminalProcess(pid: pid, ppid: ppid, tty: tty, comm: comm)
+}
+
+do {
+    let chain = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: ghostty),
+        proc(1, 0, comm: "/sbin/launchd")
+    ]
+    check("an unknown client is nil",
+          terminalHostAppPID(clientPID: 9, processes: chain, paneState: nil) == nil)
+    check("a chain outside tmux reaches the terminal application",
+          terminalHostAppPID(clientPID: 100, processes: chain, paneState: nil) == 80,
+          "got \(String(describing: terminalHostAppPID(clientPID: 100, processes: chain, paneState: nil)))")
+}
+
+do {
+    let chain = [
+        proc(100, 90, comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, comm: "/bin/zsh"),
+        proc(80, 1, comm: "/sbin/launchd")
+    ]
+    check("a chain outside tmux that never reaches an application is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain, paneState: nil) == nil)
+}
+
+do {
+    let chain = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: "/opt/homebrew/bin/tmux"),
+        proc(200, 190, tty: "ttys002", comm: "/opt/homebrew/bin/tmux"),
+        proc(190, 180, tty: "ttys002", comm: "/bin/zsh"),
+        proc(180, 1, comm: ghostty)
+    ]
+    func pane(_ paneActive: Bool, _ windowActive: Bool, _ attached: Int,
+              _ tty: String?) -> TmuxPaneState {
+        TmuxPaneState(paneActive: paneActive, windowActive: windowActive,
+                      attachedClients: attached, clientTTY: tty)
+    }
+    check("a tmux pane that is not the active pane is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(false, true, 1, "ttys002")) == nil)
+    check("a tmux pane in a non-active window is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(true, false, 1, "ttys002")) == nil)
+    check("a tmux pane with no attached client is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(true, true, 0, "ttys002")) == nil)
+    check("a tmux pane without an answer from tmux is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain, paneState: nil) == nil)
+    check("a showing pane with no attached client tty is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(true, true, 1, nil)) == nil)
+    check("a showing pane whose client tty no process holds is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(true, true, 1, "ttys009")) == nil)
+    check("a showing pane resolves the app through the attached client's chain",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: pane(true, true, 1, "ttys002")) == 180,
+          "got \(String(describing: terminalHostAppPID(clientPID: 100, processes: chain, paneState: pane(true, true, 1, "ttys002"))))")
+}
+
+do {
+    let chain = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(80, 1, comm: "/opt/homebrew/bin/tmux"),
+        proc(200, 190, tty: "ttys002", comm: "/opt/homebrew/bin/tmux"),
+        proc(190, 1, tty: "ttys002", comm: "/bin/zsh")
+    ]
+    check("a showing pane whose attached client never reaches an application is nil",
+          terminalHostAppPID(clientPID: 100, processes: chain,
+                             paneState: TmuxPaneState(paneActive: true, windowActive: true,
+                                                      attachedClients: 1, clientTTY: "ttys002")) == nil)
+}
+
+do {
+    let inside = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: "/opt/homebrew/bin/tmux")
+    ]
+    let outside = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: "/sbin/launchd")
+    ]
+    check("a client in a tmux pane is a tmux client", isTmuxClient(100, processes: inside))
+    check("a client outside tmux is not a tmux client", !isTmuxClient(100, processes: outside))
+}
+
+do {
+    let outside = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: ghostty)
+    ]
+    let inside = [
+        proc(100, 90, tty: "ttys001", comm: "/opt/homebrew/bin/opencode"),
+        proc(90, 80, tty: "ttys001", comm: "/bin/zsh"),
+        proc(80, 1, comm: "/opt/homebrew/bin/tmux"),
+        proc(200, 190, tty: "ttys002", comm: "/opt/homebrew/bin/tmux"),
+        proc(190, 180, tty: "ttys002", comm: "/bin/zsh"),
+        proc(180, 1, comm: ghostty)
+    ]
+    let showing = TmuxPaneState(paneActive: true, windowActive: true,
+                                attachedClients: 1, clientTTY: "ttys002")
+    check("the fold never claims a session outside tmux",
+          terminalHostAppForFold(clientPID: 100, processes: outside, paneState: showing) == nil)
+    check("the fold answers the app for a tmux pane that is showing",
+          terminalHostAppForFold(clientPID: 100, processes: inside, paneState: showing) == 180,
+          "got \(String(describing: terminalHostAppForFold(clientPID: 100, processes: inside, paneState: showing)))")
+}
+
+do {
+    let cycle = [
+        proc(100, 101, comm: "/opt/homebrew/bin/opencode"),
+        proc(101, 100, comm: "/bin/zsh")
+    ]
+    check("a ppid cycle terminates and answers nil",
+          terminalHostAppPID(clientPID: 100, processes: cycle, paneState: nil) == nil)
+}
+
+do {
+    func chain(appAt index: Int) -> [TerminalProcess] {
+        var rows: [TerminalProcess] = []
+        for i in 0..<40 {
+            rows.append(proc(Int32(1000 + i), i == 39 ? Int32(1) : Int32(1001 + i),
+                             comm: i == index ? ghostty : "/usr/bin/some"))
+        }
+        rows.append(proc(1, 0, comm: "/sbin/launchd"))
+        return rows
+    }
+    check("the walk reaches an application inside its 32-hop cap",
+          terminalHostAppPID(clientPID: 1000, processes: chain(appAt: 31), paneState: nil) == 1031)
+    check("the walk stops at its 32-hop cap",
+          terminalHostAppPID(clientPID: 1000, processes: chain(appAt: 35), paneState: nil) == nil)
+}
+
+// MARK: - Alert hold
+
+let holdNow = Date(timeIntervalSince1970: 1_000_000)
+
+func held(_ armed: TimeInterval, _ requested: TimeInterval, minimum: TimeInterval = 2) -> Date? {
+    shortenedHold(armed: holdNow.addingTimeInterval(armed), now: holdNow,
+                  requested: requested, minimum: minimum)
+}
+
+do {
+    check("a first cut shortens the hold", held(10, 2) == holdNow.addingTimeInterval(2),
+          "got \(String(describing: held(10, 2)))")
+    check("a request landing later than the armed deadline is ignored", held(10, 20) == nil)
+    check("a request equal to what remains is ignored", held(2, 2) == nil)
+    check("the minimum is a floor under a tiny request",
+          held(10, 0.2) == holdNow.addingTimeInterval(2),
+          "got \(String(describing: held(10, 0.2)))")
+    check("a hold already shorter than the request keeps its value", held(1, 2) == nil)
+}
+
 print(failures == 0 ? "\(checks) checks passed" : "\(failures) of \(checks) checks failed")
 exit(failures == 0 ? 0 : 1)

@@ -729,7 +729,7 @@ class SessionMonitor {
         let pane: TmuxPaneRef?
     }
 
-    private struct TmuxPaneRef {
+    struct TmuxPaneRef {
         let pane: String
         let socket: String?
     }
@@ -767,6 +767,13 @@ class SessionMonitor {
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    /// The tmux pane the monitor currently has for `pid`. Read on the main actor before the
+    /// fold's check runs detached: `focusByPID` is main-actor state, and the check must not touch
+    /// the main thread once it starts spawning processes.
+    func tmuxPane(forClient pid: Int32) -> TmuxPaneRef? {
+        focusByPID[pid]
     }
 
     func focusSession(pid: Int32?) {
@@ -886,6 +893,94 @@ class SessionMonitor {
         let data = out.fileHandleForReading.readDataToEndOfFile()
         p.waitUntilExit()
         return (String(data: data, encoding: .utf8) ?? "", p.terminationStatus == 0)
+    }
+
+    // MARK: - Terminal host
+
+    /// The **application** that owns the terminal client `pid` runs in, and only when that
+    /// terminal is actually showing the session — otherwise nil.
+    ///
+    /// Only tmux sessions are ever answered: outside tmux there is no pane to ask, and "the
+    /// terminal app is in front" alone would claim a session in a background tab is seen. The
+    /// facts are built here — one `ps` table, and tmux asked for its raw pane facts — and the
+    /// decision is `terminalHostAppForFold(clientPID:processes:paneState:)` in `Models.swift`, so
+    /// the pane gate, the tmux-only rule and the process walk are pinned by the pure test runner.
+    ///
+    /// The binding's recorded pane is used when it has one — the plugin publishes it, so tmux need
+    /// not be asked which pane the client's tty belongs to — and its socket comes along so a
+    /// second server cannot answer for the wrong one. A binding from before those fields existed
+    /// falls back to the client's tty. Off the main thread by construction: callers run it detached.
+    nonisolated static func terminalHostApp(forClient pid: Int32, pane: TmuxPaneRef?) -> pid_t? {
+        let table = processTable()
+        // The wrapper repeats this walk, but the guard is what keeps tmux from being spawned at
+        // all for a client that is not in a pane.
+        guard isTmuxClient(pid, processes: table) else { return nil }
+        let paneState: TmuxPaneState?
+        if let pane {
+            paneState = tmuxPaneState(pane: pane.pane, socket: pane.socket)
+        } else if let tty = table.first(where: { $0.pid == pid })?.tty, !tty.isEmpty, tty != "??" {
+            paneState = tmuxPaneState(pane: nil, tty: tty, socket: nil)
+        } else {
+            paneState = nil
+        }
+        return terminalHostAppForFold(clientPID: pid, processes: table, paneState: paneState)
+    }
+
+    private nonisolated static func processTable() -> [TerminalProcess] {
+        var table: [TerminalProcess] = []
+        for line in runShell("ps -Ao pid=,ppid=,tty=,comm=").split(separator: "\n") {
+            // `comm` can hold spaces (`Google Chrome Helper`), so it takes the rest of the line.
+            let fields = line.split(separator: " ", maxSplits: 3, omittingEmptySubsequences: true)
+            guard fields.count == 4, let pid = Int32(fields[0]), let ppid = Int32(fields[1]) else { continue }
+            // `ps` pads its columns, and the remainder taken past `maxSplits` keeps that padding —
+            // without the trim, `comm` reads "      tmux" and matches no bundle path.
+            table.append(TerminalProcess(pid: pid, ppid: ppid,
+                                         tty: fields[2].trimmingCharacters(in: .whitespaces),
+                                         comm: fields[3].trimmingCharacters(in: .whitespaces)))
+        }
+        return table
+    }
+
+    /// The raw facts about one pane: whether it is the active pane, whether its window is active,
+    /// how many clients are attached, and the tty of a client attached to its session. The fold
+    /// decides what "showing" means; collapsing them here would put the rule outside the seam.
+    ///
+    /// The pane is named by id when the binding carried one, and by its tty otherwise (the client
+    /// inherits the pane's tty, so it is the pane's tty as `ps` prints it). The client's tty comes
+    /// back because it is the only route to the app: the pane's shell hangs off the daemonized
+    /// tmux server, and the terminal is a parent of the attached **client**.
+    private nonisolated static func tmuxPaneState(pane: String?, tty: String? = nil,
+                                                  socket: String?) -> TmuxPaneState? {
+        let panes = tmux(["list-panes", "-a", "-F",
+                          "#{pane_id} #{pane_tty} #{session_name} #{pane_active} #{window_active} #{session_attached}"],
+                         socket: socket).out
+        var session: Substring?
+        var paneActive = false
+        var windowActive = false
+        var attachedClients = 0
+        for line in panes.split(separator: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 6 else { continue }
+            let matches = pane.map { $0 == fields[0] } ?? tty.map { Substring("/dev/" + $0) == fields[1] }
+            guard matches == true else { continue }
+            paneActive = fields[3] == "1"
+            windowActive = fields[4] == "1"
+            attachedClients = Int(fields[5]) ?? 0
+            session = fields[2]
+            break
+        }
+        guard let session else { return nil }
+        let clients = tmux(["list-clients", "-F", "#{client_tty} #{client_session}"], socket: socket).out
+        var clientTTY: String?
+        for line in clients.split(separator: "\n") {
+            let fields = line.split(separator: " ", omittingEmptySubsequences: true)
+            guard fields.count >= 2, fields[1] == session else { continue }
+            // `/dev/ttys000` → `ttys000`, the form `ps` prints.
+            clientTTY = (String(fields[0]) as NSString).lastPathComponent
+            break
+        }
+        return TmuxPaneState(paneActive: paneActive, windowActive: windowActive,
+                             attachedClients: attachedClients, clientTTY: clientTTY)
     }
 
     private func sendIdleNotification(projectDir: String) {

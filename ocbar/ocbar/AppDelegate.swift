@@ -50,6 +50,23 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private var runningMarkTimer: Timer?
     private var runningMarkAngle: CGFloat = IslandRing.restingAngle
     private var reduceMotionObserver: NSObjectProtocol?
+    /// Fires on every app activation, so an armed alert notices the user bringing its terminal
+    /// forward (`terminalActivated(_:)`).
+    private var activationObserver: NSObjectProtocol?
+    /// The app that hosts the currently armed alert's session terminal — resolved at arm time,
+    /// because it takes a process walk — and the client it was resolved for. An activation of
+    /// that app re-runs the full check (the event establishes frontmost, tmux is asked again), so
+    /// the client pid is kept beside it. Cleared on every arm so one alert's host can never
+    /// shorten the next.
+    private var alertHostAppPID: pid_t?
+    private var alertClientPID: Int32?
+    /// The announcement the remembered host belongs to: the session id and the bubble's title, so
+    /// a cut reaches only the card and marker that are still showing *this* alert.
+    private var alertSessionID: String?
+    private var alertTitle: String?
+    /// Bumped on every arm, dismissal and switch-off. A resolution that finishes after any of
+    /// those is stale and applies to nothing, so a late answer cannot cut a hold it is not about.
+    private var alertFoldGeneration = 0
     private var busyMenuItems: [NSMenuItem] = []
     private var busyTitleAttachments: [NSTextAttachment] = []
     private var currentButtonTitle: NSAttributedString?
@@ -63,8 +80,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private let bubbleEnabledKey = "ocbar.bubble"
     private let alertSoundKey = "ocbar.alertSound"
     private let islandEnabledKey = "ocbar.island"
+    /// Opt-in: cut an alert's holds short when the terminal hosting the session is showing it.
+    /// Off by default — the check can only claim "the app is in front and tmux shows this pane",
+    /// never which *tab* across different tmux sessions is in front (see
+    /// `SessionMonitor.terminalHostApp(forClient:pane:)`).
+    private let alertFocusedFoldKey = "ocbar.alertFocusedFold"
     private let questionsKey = "ocbar.questions"
     private let defaultBubbleSeconds = 10
+    /// How long an alert the user has plausibly already seen stays up. Not the bubble's duration:
+    /// the point of shortening is that the transition happened in front of them, so the card only
+    /// has to be caught out of the corner of an eye.
+    private let alertFocusedSeconds: TimeInterval = 2
     private let contextUsageKey = "ocbar.contextUsage"
     private let contextUsageDisplayKey = "ocbar.contextUsageDisplay"
     private let contextUsageWarnKey = "ocbar.contextUsageWarn"
@@ -123,6 +149,15 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         ) { [weak self] _ in
             self?.updateRunningMark()
         }
+        // An armed alert's hold can be cut short by an app activation: the user bringing the
+        // terminal forward is that event, so it needs no poll — see `terminalActivated(_:)`.
+        activationObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didActivateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] note in
+            self?.terminalActivated(note)
+        }
         monitor.start()
         render(AppState())
     }
@@ -171,6 +206,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         menu.addItem(alertSoundMenu())
         menu.addItem(islandMenu())
         menu.addItem(islandHoverDelayMenu())
+        menu.addItem(alertFocusedFoldMenu())
         menu.addItem(questionsMenu())
         menu.addItem(showSessionTimeMenu())
         menu.addItem(showSessionTitlesMenu())
@@ -901,6 +937,125 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         render(currentState, forceMenuRefresh: true)
     }
 
+    // MARK: - Focused fold
+
+    /// Opt-in, read at use time: an alert whose session terminal is already showing it is cut to
+    /// `alertFocusedSeconds` instead of the bubble's duration. The other reminders (the bubble's
+    /// full hold, the sound) are untouched — this is only about how long a card the user is
+    /// plausibly looking at anyway stands.
+    private var alertFocusedFold: Bool {
+        UserDefaults.standard.bool(forKey: alertFocusedFoldKey)
+    }
+
+    private func alertFocusedFoldMenu() -> NSMenuItem {
+        let item = NSMenuItem(title: "Fold alert when terminal focused",
+                              action: #selector(alertFocusedFoldToggled(_:)), keyEquivalent: "")
+        item.target = self
+        item.state = alertFocusedFold ? .on : .off
+        return item
+    }
+
+    @objc private func alertFocusedFoldToggled(_ sender: NSMenuItem) {
+        UserDefaults.standard.set(!alertFocusedFold, forKey: alertFocusedFoldKey)
+        // Switching it off must not leave a host from an alert that is still up to be cut the
+        // moment the user activates it. The generation bump also drops any resolution in flight.
+        if !alertFocusedFold { resetAlertFocus() }
+        render(currentState, forceMenuRefresh: true)
+    }
+
+    /// The alert's one early fold, and the only one the user does not have to answer: the
+    /// terminal this session runs in was already showing it when the alert fired, so the
+    /// transition happened in front of them and the card has no reason to hold for the bubble's
+    /// full duration. Both holds are cut to `alertFocusedSeconds` — every screen's island panel,
+    /// and the bubble when it is announcing the same transition.
+    ///
+    /// **The check has two halves, and both must hold:** the app hosting the session's terminal is
+    /// `NSWorkspace.frontmostApplication`, and tmux says the client's pane is the one being shown
+    /// (`SessionMonitor.terminalHostApp(forClient:pane:)`). A session outside tmux is never
+    /// shortened; the tab across different tmux sessions is the residual
+    /// `docs/session-monitoring.md` owns.
+    ///
+    /// This arms nothing: the surfaces have already been armed, and only their deadlines can move.
+    /// Every announcement forgets the previous alert's host first, and the pid is resolved off the
+    /// main thread and only when the setting is on, so the default costs no process spawn at all.
+    private func trackAlertHost(reminder: SessionReminder, clientPID: Int32?) {
+        resetAlertFocus()
+        // Kept whether or not the check runs, so a cut can prove it is still about this
+        // announcement's card and marker.
+        alertSessionID = reminder.sessionID
+        alertTitle = displayName(for: reminder.projectDir)
+        guard alertFocusedFold, bubbleEnabled || islandEnabled, let clientPID else { return }
+        let generation = alertFoldGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // The pane is main-actor state; read it before the walk leaves the main thread.
+            let pane = self.monitor.tmuxPane(forClient: clientPID)
+            let host = await Task.detached(priority: .utility) {
+                SessionMonitor.terminalHostApp(forClient: clientPID, pane: pane)
+            }.value
+            self.alertHostResolved(host, clientPID: clientPID, generation: generation)
+        }
+    }
+
+    @MainActor
+    private func alertHostResolved(_ host: pid_t?, clientPID: Int32, generation: Int) {
+        guard generation == alertFoldGeneration else { return }
+        alertHostAppPID = host
+        alertClientPID = clientPID
+        guard alertFocusedFold, let host,
+              NSWorkspace.shared.frontmostApplication?.processIdentifier == host else { return }
+        cutAlertHolds()
+    }
+
+    /// The user brought an app forward while an alert was armed: if it is the app that hosts the
+    /// alert's terminal, they are now looking at the session the card is about. The activation is
+    /// the frontmost half of the check; the pane half is tmux's and is asked again, so bringing
+    /// the terminal forward to a different tab attached to another session cuts nothing.
+    ///
+    /// `shortenedHold` ignores a request that would land at or later than the armed deadline, so
+    /// repeated activations cannot keep pushing the fold out.
+    private func terminalActivated(_ notification: Notification) {
+        guard alertFocusedFold, let host = alertHostAppPID, let clientPID = alertClientPID,
+              let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+              app.processIdentifier == host else { return }
+        let generation = alertFoldGeneration
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            // The full check again, tmux included: the event establishes which app is in front,
+            // and tmux still has to say its pane is the one being shown.
+            let pane = self.monitor.tmuxPane(forClient: clientPID)
+            let stillHosts = await Task.detached(priority: .utility) {
+                SessionMonitor.terminalHostApp(forClient: clientPID, pane: pane)
+            }.value
+            guard generation == self.alertFoldGeneration,
+                  self.alertFocusedFold, stillHosts == host else { return }
+            self.cutAlertHolds()
+        }
+    }
+
+    @MainActor
+    private func cutAlertHolds() {
+        let seconds = alertFocusedSeconds
+        // Each surface is cut only while it is still announcing *this* alert: an answer that
+        // lands after the timer ended, after a retract, or after another armed cuts nothing.
+        if let sessionID = alertSessionID, island.isAlertArmed(sessionID: sessionID) {
+            island.shortenAlert(to: seconds)
+        }
+        if let title = alertTitle, bubble.currentTitle == title {
+            bubble.shorten(to: seconds)
+        }
+    }
+
+    /// Forget the armed alert's card identity and terminal, and invalidate any resolution still in
+    /// flight. Called on every arm, on dismissal, and when the setting is switched off.
+    private func resetAlertFocus() {
+        alertFoldGeneration &+= 1
+        alertHostAppPID = nil
+        alertClientPID = nil
+        alertSessionID = nil
+        alertTitle = nil
+    }
+
     // MARK: - Alert playback
 
     /// The player alive right now. `AVAudioPlayer` keeps the bytes it was handed for as long as it
@@ -1273,11 +1428,17 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         if bubbleEnabled || islandEnabled {
             playAlert()
         }
+        // Arms first, resolves second: the surfaces above are already up, and the check only ever
+        // moves their deadlines. `nil` client pid arms nothing to cut.
+        trackAlertHost(reminder: reminder, clientPID: pid)
     }
 
     private func dismissReminders(_ reminder: SessionReminder) {
         bubble.dismiss(ifShowing: displayName(for: reminder.projectDir))
         Task { @MainActor [island] in island?.dismissAlert(sessionID: reminder.sessionID) }
+        // The alert this host was resolved for is over, so no activation may shorten a later one
+        // by it.
+        resetAlertFocus()
     }
 
     private func bounceIcon() {
