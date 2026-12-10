@@ -430,6 +430,7 @@ final class IslandPanel {
     private var visible = false
     private var expandWork: DispatchWorkItem?
     private var collapseWork: DispatchWorkItem?
+    private var interactionToken = 0
     private var hoverTimer: Timer?
 
     private var hoverLatched = false
@@ -450,6 +451,7 @@ final class IslandPanel {
     private var dropStarted: Date?
     private var dropTarget: NSRect = .zero
     private var dropDistance: CGFloat = 0
+    private var dropUnlockToken: Int?
     private var applyingDropFrame = false
 
     private var hopWork: DispatchWorkItem?
@@ -990,6 +992,7 @@ final class IslandPanel {
         let panel = ensurePanel()
         cancelPending()
         expandedState = false
+        releaseInteraction()
         applyAppearance(expanded: false, metrics: metrics, animated: false)
         setFrame(frame(expanded: false, metrics: metrics), display: false, animated: false)
         panel.alphaValue = 0
@@ -1017,6 +1020,7 @@ final class IslandPanel {
         cancelHop()
         stopHoverTimer()
         expandedState = false
+        releaseInteraction()
         releaseQuestionKeyboard()
         guard visible else { return }
         visible = false
@@ -1039,18 +1043,38 @@ final class IslandPanel {
         syncQuestionKeyboard()
         updateRowOnScreen()
         guard visible else { return }
+        let token = value && animated ? lockInteraction() : nil
+        if token == nil { releaseInteraction() }
         let metrics = currentMetrics()
         applyAppearance(expanded: value, metrics: metrics, animated: animated, duration: time)
         let target = frame(expanded: value, metrics: metrics)
         if value, drop, animated, !motionReduced {
-            startDrop(to: target)
+            startDrop(to: target, unlock: token)
         } else {
-            setFrame(target, display: true, animated: animated, duration: time)
+            setFrame(target, display: true, animated: animated, duration: time,
+                     completion: token.map { token in { [weak self] in self?.unlockInteraction(token) } })
         }
     }
 
-    private func startDrop(to target: NSRect) {
+    private func lockInteraction() -> Int {
+        interactionToken += 1
+        card?.acceptsInteraction = false
+        return interactionToken
+    }
+
+    private func unlockInteraction(_ token: Int) {
+        guard token == interactionToken else { return }
+        card?.acceptsInteraction = true
+    }
+
+    private func releaseInteraction() {
+        interactionToken += 1
+        card?.acceptsInteraction = true
+    }
+
+    private func startDrop(to target: NSRect, unlock token: Int?) {
         dropWork?.invalidate()
+        dropUnlockToken = token
         dropTarget = target
         dropDistance = min(target.height, islandDropEntryTravel)
         dropStarted = Date()
@@ -1067,9 +1091,12 @@ final class IslandPanel {
         let offset = islandDropOffset(elapsed: elapsed, distance: dropDistance,
                                       response: islandDropResponse, damping: islandDropDamping)
         guard offset > 0, elapsed < islandDropMaximumSeconds else {
+            let token = dropUnlockToken
+            dropUnlockToken = nil
             cancelDrop()
             applyDropFrame(dropTarget)
             scheduleHop(after: islandHopPause)
+            if let token { unlockInteraction(token) }
             return
         }
         applyDropFrame(dropTarget.offsetBy(dx: 0, dy: offset))
@@ -1085,6 +1112,7 @@ final class IslandPanel {
         dropWork?.invalidate()
         dropWork = nil
         dropStarted = nil
+        dropUnlockToken = nil
     }
 
     // MARK: - Hop
@@ -1231,17 +1259,22 @@ final class IslandPanel {
         }
     }
 
-    private func setFrame(_ target: NSRect, display: Bool, animated: Bool, duration: TimeInterval? = nil) {
+    private func setFrame(_ target: NSRect, display: Bool, animated: Bool, duration: TimeInterval? = nil, completion: (() -> Void)? = nil) {
         guard let panel else { return }
         if !applyingDropFrame, !applyingHopFrame {
             cancelDrop()
             cancelHop()
         }
-        if animated, panel.frame == target { return }
+        if animated, panel.frame == target {
+            completion?()
+            return
+        }
         NSAnimationContext.runAnimationGroup { ctx in
             ctx.duration = animated ? (duration ?? animationDuration) : 0
             ctx.timingFunction = CAMediaTimingFunction(controlPoints: 0.22, 1.0, 0.36, 1.0)
             panel.animator().setFrame(target, display: display)
+        } completionHandler: {
+            completion?()
         }
     }
 
@@ -1584,6 +1617,7 @@ private final class IslandCardView: NSView {
     var cornerRadius: CGFloat = 12 {
         didSet { if cornerRadius != oldValue { needsDisplay = true } }
     }
+    var acceptsInteraction = true
 
     override var isFlipped: Bool { true }
 
@@ -1619,6 +1653,10 @@ private final class IslandCardView: NSView {
     override func hitTest(_ point: NSPoint) -> NSView? {
         let local = convert(point, from: superview)
         guard bounds.contains(local) else { return nil }
+        // An opening card's rows and controls sit at their final frames before the grow-in
+        // finishes, so a click landing mid-animation would hit a target the eye has not seen.
+        // Swallow it on the card itself (which has no mouseDown) until the animation completes.
+        guard acceptsInteraction else { return self }
         if settingsButton.alphaValue > 0.5, settingsButton.frame.contains(local) {
             return settingsButton
         }
