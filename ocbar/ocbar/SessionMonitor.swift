@@ -7,151 +7,6 @@ private struct ServiceEndpoint {
     let pid: Int32
 }
 
-/// `proc_pidinfo` is not exported by the CLT SDK's Darwin module, so the symbol is bound by name.
-///
-/// `proc_taskinfo` (and `PROC_PIDTASKINFO`) **are** in that module and are used as they come:
-/// a hand-written layout with `pti_threads_user`/`system` as `Int32` measures 88 instead of 96,
-/// and `proc_pidinfo` then answers 0 with `ENOMEM` — a silent failure. The stride check in
-/// `ServiceCPUSampler.sample` is what makes that kind of mismatch visible instead of a zero.
-@_silgen_name("proc_pidinfo")
-private func ocbar_proc_pidinfo(_ pid: Int32, _ flavor: Int32, _ arg: UInt64,
-                                _ buffer: UnsafeMutableRawPointer?, _ buffersize: Int32) -> Int32
-
-/// `proc_listchildpids` is likewise missing from the CLT SDK's Darwin module.
-///
-/// Its answer is the **number of pids written**, not bytes, and it truncates safely at
-/// `buffersize`. The NULL-buffer probe that works
-/// for `sysctl` is useless here: `proc_listchildpids(p, NULL, 0)` returned **521** on this machine,
-/// an undocumented constant, not a count. The buffer is therefore sized up front and grown once.
-@_silgen_name("proc_listchildpids")
-private func ocbar_proc_listchildpids(_ ppid: Int32, _ buffer: UnsafeMutableRawPointer?,
-                                      _ buffersize: Int32) -> Int32
-
-private struct ServiceCPUSampler {
-
-    private var pid: pid_t?
-    private var lastTotals: [pid_t: UInt64] = [:]
-    private var lastMach: UInt64?
-    private var lastAt: Date?
-    private var smoothed: Double?
-
-    private static let riseAlpha = 0.6
-    private static let fallAlpha = 0.2
-    private static let staleAfter: TimeInterval = 3 * 2
-    private static let maxPercent = 999.0
-    private static let maxDepth = 8
-    private static let maxPIDs = 64
-
-    mutating func reset() {
-        pid = nil
-        lastTotals = [:]
-        lastMach = nil
-        lastAt = nil
-        smoothed = nil
-    }
-
-    mutating func sample(pid newPID: pid_t) -> Double? {
-        if pid != newPID {
-            reset()
-            pid = newPID
-        }
-
-        var current: [pid_t: UInt64] = [:]
-        let size = Int32(MemoryLayout<proc_taskinfo>.stride)
-        for treePID in Self.tree(root: newPID) {
-            var info = proc_taskinfo()
-            let returned = withUnsafeMutablePointer(to: &info) {
-                ocbar_proc_pidinfo(treePID, PROC_PIDTASKINFO, 0, $0, size)
-            }
-            guard returned == size else { continue }
-            current[treePID] = info.pti_total_user &+ info.pti_total_system
-        }
-
-        guard current[newPID] != nil else {
-            lastTotals = [:]
-            lastMach = nil
-            lastAt = nil
-            smoothed = nil
-            return nil
-        }
-
-        let now = mach_absolute_time()
-        let at = Date()
-
-        guard let baseMach = lastMach, let baseAt = lastAt else {
-            lastTotals = current
-            lastMach = now
-            lastAt = at
-            return nil
-        }
-
-        let elapsed = at.timeIntervalSince(baseAt)
-        guard elapsed > 0, elapsed <= Self.staleAfter, now > baseMach else {
-            lastTotals = current
-            lastMach = now
-            lastAt = at
-            smoothed = nil
-            return nil
-        }
-
-        var delta: UInt64 = 0
-        for (treePID, total) in current {
-            guard let previous = lastTotals[treePID], total >= previous else { continue }
-            delta = delta &+ (total - previous)
-        }
-
-        let instant = min(Self.maxPercent,
-                          max(0, 100 * Double(delta) / Double(now - baseMach)))
-
-        let value: Double
-        if let previous = smoothed {
-            value = previous + (instant > previous ? Self.riseAlpha : Self.fallAlpha) * (instant - previous)
-        } else {
-            value = instant
-        }
-
-        smoothed = value
-        lastTotals = current
-        lastMach = now
-        lastAt = at
-        return value
-    }
-
-    private static func tree(root: pid_t) -> [pid_t] {
-        var seen: Set<pid_t> = [root]
-        var ordered: [pid_t] = [root]
-        var queue: [(pid: pid_t, depth: Int)] = [(root, 0)]
-        var head = 0
-
-        while head < queue.count, ordered.count < Self.maxPIDs {
-            let (parent, depth) = queue[head]
-            head += 1
-            guard depth < Self.maxDepth else { continue }
-            for child in children(of: parent) where !seen.contains(child) {
-                seen.insert(child)
-                ordered.append(child)
-                queue.append((child, depth + 1))
-                if ordered.count >= Self.maxPIDs { break }
-            }
-        }
-        return ordered
-    }
-
-    private static func children(of parent: pid_t) -> [pid_t] {
-        for capacity in [16, 64] {
-            var buffer = [pid_t](repeating: 0, count: capacity)
-            let returned = buffer.withUnsafeMutableBytes { raw in
-                Int(ocbar_proc_listchildpids(parent, raw.baseAddress, Int32(raw.count)))
-            }
-            guard returned > 0 else { return [] }
-            if returned < capacity || capacity == 64 {
-                return Array(buffer[0..<min(returned, capacity)])
-            }
-        }
-        return []
-    }
-}
-
 @MainActor
 class SessionMonitor {
     private(set) var state = AppState()
@@ -165,7 +20,6 @@ class SessionMonitor {
     private let modelUsableTTL: TimeInterval = 300
     private var contextCache: [String: (ctx: SessionContext, cache: Double?, fetchedAt: Date)] = [:]
     private let contextRefreshInterval: TimeInterval = 2
-    private var cpuSampler = ServiceCPUSampler()
     private var failedForms: [String: String] = [:]
     private var formArrivals: [String: UInt64] = [:]
     private var nextFormArrival: UInt64 = 0
@@ -198,18 +52,10 @@ class SessionMonitor {
             service = nil
             sessionIDToPID = [:]
             focusByPID = [:]
-            cpuSampler.reset()
-            state.serviceCPU = nil
             await poll()
             return
         }
         service = endpoint
-        if serviceCPUEnabled {
-            state.serviceCPU = cpuSampler.sample(pid: endpoint.pid)
-        } else {
-            cpuSampler.reset()
-            state.serviceCPU = nil
-        }
         let pid = endpoint.pid
         let clients = await Task.detached {
             SessionMonitor.attachedClients(servicePID: pid)
@@ -408,10 +254,6 @@ class SessionMonitor {
 
     private var promptCacheEnabled: Bool {
         (UserDefaults.standard.object(forKey: "ocbar.promptCache") as? Bool) ?? true
-    }
-
-    private var serviceCPUEnabled: Bool {
-        (UserDefaults.standard.object(forKey: "ocbar.serviceCPU") as? Bool) ?? true
     }
 
     // MARK: - Context-window usage

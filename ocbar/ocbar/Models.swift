@@ -591,8 +591,6 @@ enum AggregateStatus {
 struct AppState {
     var sessions: [SessionInfo] = []
 
-    var serviceCPU: Double?
-
     var aggregate: AggregateStatus {
         if sessions.isEmpty { return .none }
         if sessions.contains(where: { $0.status == .error }) { return .error }

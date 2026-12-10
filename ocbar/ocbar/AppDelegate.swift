@@ -82,7 +82,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     private let contextUsageWarnKey = "ocbar.contextUsageWarn"
     private let contextUsageCriticalKey = "ocbar.contextUsageCritical"
     private let promptCacheKey = "ocbar.promptCache"
-    private let serviceCPUKey = "ocbar.serviceCPU"
     private let defaultContextUsageWarn = 200_000
     private let defaultContextUsageCritical = 300_000
     private static let contextBandOptions = stride(from: 200_000, through: 900_000, by: 100_000).map { $0 }
@@ -153,11 +152,8 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         updateButton(for: state)
         let islandSnapshot = islandRows(for: state.sessions)
         let islandIsEnabled = islandEnabled
-        let islandCPU = serviceProcessorCPUEnabled ? state.serviceCPU : nil
-        let islandCPUUnit = serviceProcessorCPUUnit
         Task { @MainActor [island] in
-            island?.update(rows: islandSnapshot, enabled: islandIsEnabled,
-                           serviceCPU: islandCPU, cpuUnit: islandCPUUnit)
+            island?.update(rows: islandSnapshot, enabled: islandIsEnabled)
         }
 
         let sessions = state.sessions
@@ -195,7 +191,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
         menu.addItem(showSessionTimeMenu())
         menu.addItem(showSessionTitlesMenu())
         menu.addItem(contextUsageMenu())
-        menu.addItem(serviceCPUMenu())
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit ocbar", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"))
     }
@@ -437,51 +432,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, AVAudioPlaye
     @objc private func contextUsageCriticalSelected(_ sender: NSMenuItem) {
         guard Self.contextBandOptions.contains(sender.tag) else { return }
         UserDefaults.standard.set(sender.tag, forKey: contextUsageCriticalKey)
-        render(currentState, forceMenuRefresh: true)
-    }
-
-    // MARK: - Server CPU
-
-    private var serviceProcessorCPUEnabled: Bool {
-        (UserDefaults.standard.object(forKey: serviceCPUKey) as? Bool) ?? true
-    }
-
-    private var serviceProcessorCPUUnit: CPUUnit { CPUUnit.stored }
-
-    private func serviceCPUMenu() -> NSMenuItem {
-        let submenu = NSMenu()
-        submenu.autoenablesItems = false
-
-        let toggle = NSMenuItem(title: "Show server CPU", action: #selector(serviceCPUToggled(_:)), keyEquivalent: "")
-        toggle.target = self
-        toggle.state = serviceProcessorCPUEnabled ? .on : .off
-        submenu.addItem(toggle)
-        submenu.addItem(.separator())
-
-        let selected = serviceProcessorCPUUnit
-        for (index, unit) in CPUUnit.allCases.enumerated() {
-            let item = NSMenuItem(title: unit.displayName, action: #selector(serviceCPUUnitSelected(_:)), keyEquivalent: "")
-            item.target = self
-            item.tag = index
-            item.state = unit == selected ? .on : .off
-            submenu.addItem(item)
-        }
-
-        let item = NSMenuItem(title: "Server CPU", action: nil, keyEquivalent: "")
-        item.submenu = submenu
-        item.isEnabled = true
-        return item
-    }
-
-    @objc private func serviceCPUToggled(_ sender: NSMenuItem) {
-        UserDefaults.standard.set(!serviceProcessorCPUEnabled, forKey: serviceCPUKey)
-        render(currentState, forceMenuRefresh: true)
-    }
-
-    @objc private func serviceCPUUnitSelected(_ sender: NSMenuItem) {
-        let all = CPUUnit.allCases
-        guard all.indices.contains(sender.tag) else { return }
-        UserDefaults.standard.set(all[sender.tag].rawValue, forKey: CPUUnit.defaultsKey)
         render(currentState, forceMenuRefresh: true)
     }
 

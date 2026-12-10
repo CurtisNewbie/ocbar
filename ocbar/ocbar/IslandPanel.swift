@@ -311,15 +311,13 @@ final class IslandPanel {
         rowViews = []
     }
 
-    func update(rows newRows: [IslandRow], enabled: Bool, serviceCPU: Double?, cpuUnit: CPUUnit, questionState: IslandQuestionState) {
+    func update(rows newRows: [IslandRow], enabled: Bool, questionState: IslandQuestionState) {
         guard enabled else {
             hide()
             return
         }
         ensurePanel()
         rows = newRows
-        self.serviceCPU = serviceCPU
-        self.cpuUnit = cpuUnit
         self.questionState = questionState
         let questionBefore = question?.id
         let contentChanged = refoldCard()
@@ -414,8 +412,6 @@ final class IslandPanel {
     private var rowViews: [IslandRowView] = []
 
     private var rows: [IslandRow] = []
-    private var serviceCPU: Double?
-    private var cpuUnit: CPUUnit = .stored
     private var visibleRows: [IslandRow] = []
     private var foldedCount = 0
     private var question: PendingQuestion?
@@ -971,8 +967,6 @@ final class IslandPanel {
 
     private func refreshCollapsed() {
         collapsedView?.counts = Self.statusCounts(rows)
-        collapsedView?.cpuUnit = cpuUnit
-        collapsedView?.cpu = serviceCPU
     }
 
     private static func statusCounts(_ rows: [IslandRow]) -> [SessionStatus: Int] {
@@ -1734,7 +1728,6 @@ private final class CollapsedContentView: NSView {
         let content = IslandRing.diameterCap
             + CGFloat(badgeStatuses.count - 1) * twoDigitBadgeWidth
             + twoDigitCountWidth
-            + cpuGap + IslandCPUView.widestWidth
         let gaps = CGFloat(items - 1) * groupGap
         return (content + gaps + 2 * minFlankClearance + flankMargin).rounded(.up)
     }()
@@ -1742,26 +1735,11 @@ private final class CollapsedContentView: NSView {
     static let flankWidth: CGFloat = max(requiredLeftFlankWidth, requiredRightFlankWidth)
 
     private static var leftContentWidth: CGFloat {
-        IslandRing.diameterCap + groupGap + twoDigitCountWidth + serviceCPUWidth
+        IslandRing.diameterCap + groupGap + twoDigitCountWidth
     }
 
     static var leftContentInset: CGFloat {
         ((flankWidth - leftContentWidth) / 2).rounded()
-    }
-
-    static let cpuGap: CGFloat = 8
-
-    static var cpuEnabled: Bool {
-        (UserDefaults.standard.object(forKey: "ocbar.serviceCPU") as? Bool) ?? true
-    }
-
-    static var cpuReadoutWidth: CGFloat { IslandCPUView.widestWidth }
-
-    private static var serviceCPUWidth: CGFloat { cpuEnabled ? cpuGap + cpuReadoutWidth : 0 }
-
-    static var cpuReadoutInset: CGFloat {
-        guard cpuEnabled else { return 0 }
-        return (leftContentInset + IslandRing.diameterCap + groupGap + twoDigitCountWidth + cpuGap).rounded()
     }
 
     static let requiredRightFlankWidth: CGFloat = {
@@ -1789,26 +1767,6 @@ private final class CollapsedContentView: NSView {
         }
     }
 
-    /// The OpenCode server tree's CPU as a share of **one core** (`0…999`, fractional) — the unit the
-    /// sampler publishes in, whichever unit is drawn; nil = unknown (its gate is off, or this tick had
-    /// no honest reading). Unknown means the element draws nothing *and* costs nothing, which is why it
-    /// is a `didSet` of its own rather than a fifth badge: the count's dictionary and the server's CPU
-    /// are two different facts about two different things.
-    var cpu: Double? {
-        didSet {
-            guard cpu != oldValue else { return }
-            applyCPU()
-            needsLayout = true
-        }
-    }
-
-    var cpuUnit: CPUUnit = .stored {
-        didSet {
-            guard cpuUnit != oldValue else { return }
-            applyCPU()
-        }
-    }
-
     var onScreen = false {
         didSet { activity.onScreen = onScreen }
     }
@@ -1824,15 +1782,11 @@ private final class CollapsedContentView: NSView {
     private let groups: [SessionStatus: IslandMarkerGroup] = Dictionary(
         uniqueKeysWithValues: CollapsedContentView.badgeStatuses.map { ($0, IslandMarkerGroup(frame: .zero)) }
     )
-    private let cpuReadout = IslandCPUView(frame: .zero)
-
     override var isFlipped: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
         addSubview(activity)
-        cpuReadout.isHidden = true
-        addSubview(cpuReadout)
         for status in Self.badgeStatuses {
             guard let group = groups[status] else { continue }
             group.isHidden = true
@@ -1856,12 +1810,6 @@ private final class CollapsedContentView: NSView {
             }
             show(status, count: count, in: group)
         }
-    }
-
-    private func applyCPU() {
-        cpuReadout.unit = cpuUnit
-        cpuReadout.value = cpu
-        cpuReadout.isHidden = cpu == nil
     }
 
     private func show(_ status: SessionStatus, count: Int, in group: IslandMarkerGroup) {
@@ -1909,7 +1857,6 @@ private final class CollapsedContentView: NSView {
             let leftRegion = NSRect(x: 0, y: 0, width: cutoutStart, height: bounds.height)
             place(leftItems, in: leftRegion,
                   alignment: .pinned(inset: Self.leftContentInset))
-            place([cpuReadout], in: leftRegion, alignment: .pinned(inset: Self.cpuReadoutInset))
             if !rightBadges.isEmpty {
                 place(rightBadges, in: NSRect(x: cutoutEnd, y: 0, width: bounds.width - cutoutEnd, height: bounds.height))
             }
@@ -1917,7 +1864,6 @@ private final class CollapsedContentView: NSView {
             var items: [IslandFlankElement] = [activity]
             items.append(contentsOf: leftBadges)
             items.append(contentsOf: rightBadges)
-            if Self.cpuEnabled { items.append(cpuReadout) }
             place(items, in: bounds)
         }
     }
@@ -2070,165 +2016,6 @@ private final class IslandMarkerGroup: NSView, IslandFlankElement {
     private func applyMarker() {
         glyphView.image = marker
         glyphView.isHidden = marker == nil
-        needsLayout = true
-    }
-}
-
-// MARK: - The server's CPU
-
-enum CPUUnit: String, CaseIterable {
-
-    case machine
-    case core
-
-    static let defaultsKey = "ocbar.cpuUnit"
-
-    static var stored: CPUUnit {
-        guard let raw = UserDefaults.standard.string(forKey: defaultsKey),
-              let unit = CPUUnit(rawValue: raw) else { return .machine }
-        return unit
-    }
-
-    var displayName: String {
-        switch self {
-        case .machine: return "Percent of machine"
-        case .core: return "Percent of one core"
-        }
-    }
-
-    static let cores = Double(max(1, ProcessInfo.processInfo.activeProcessorCount))
-
-    func scaled(_ oneCorePercent: Double) -> Double {
-        switch self {
-        case .core: return oneCorePercent
-        case .machine: return oneCorePercent / Self.cores
-        }
-    }
-
-    var cap: Double {
-        switch self {
-        case .machine: return 100.0
-        case .core: return 999
-        }
-    }
-
-    var deadband: Double {
-        switch self {
-        case .machine: return 0.3
-        case .core: return 3
-        }
-    }
-
-    var attentionThreshold: Double {
-        switch self {
-        case .machine: return 50 / Self.cores
-        case .core: return 50
-        }
-    }
-
-    func roundedToStep(_ value: Double) -> Double {
-        switch self {
-        case .machine: return (value * 10).rounded() / 10
-        case .core: return value.rounded()
-        }
-    }
-
-    func text(forScaled value: Double) -> String {
-        switch self {
-        case .machine: return String(format: "CPU · %.1f%%", value)
-        case .core: return String(format: "CPU · %.0f%%", value)
-        }
-    }
-
-    func string(_ oneCorePercent: Double?) -> String {
-        guard let oneCorePercent else { return "" }
-        return text(forScaled: min(scaled(oneCorePercent), cap))
-    }
-}
-
-private final class IslandCPUView: NSView, IslandFlankElement {
-
-    static let font = NSFont.monospacedDigitSystemFont(ofSize: 9.5, weight: .medium)
-
-    static let widestWidth: CGFloat = {
-        CPUUnit.allCases.map { unit -> CGFloat in
-            let label = NSTextField(labelWithString: unit.text(forScaled: unit.cap))
-            label.font = font
-            return islandLabelWidth(for: label)
-        }.max() ?? 0
-    }()
-
-    var value: Double? {
-        didSet {
-            guard value != oldValue else { return }
-            updateShown()
-        }
-    }
-
-    var unit: CPUUnit = .stored {
-        didSet {
-            guard unit != oldValue else { return }
-            repaintInNewUnit()
-        }
-    }
-
-    private var shown: Double? {
-        didSet {
-            guard shown != oldValue else { return }
-            applyShown()
-        }
-    }
-
-    private let label = NSTextField(labelWithString: "")
-
-    override var isFlipped: Bool { true }
-
-    override init(frame frameRect: NSRect) {
-        super.init(frame: frameRect)
-        label.font = Self.font
-        label.textColor = NSColor.white.withAlphaComponent(0.50)
-        label.isHidden = true
-        addSubview(label)
-    }
-
-    required init?(coder: NSCoder) {
-        fatalError("init(coder:) is not used")
-    }
-
-    func flankWidth(atHeight height: CGFloat) -> CGFloat {
-        shown == nil ? 0 : islandLabelWidth(for: label)
-    }
-
-    override func layout() {
-        super.layout()
-        let size = label.intrinsicContentSize
-        label.frame = NSRect(
-            x: 0,
-            y: IslandMarkerGroup.countBaseline(atHeight: bounds.height) - Self.font.ascender,
-            width: islandLabelWidth(for: label),
-            height: size.height
-        )
-    }
-
-    private func updateShown() {
-        guard let target = value else {
-            shown = nil
-            return
-        }
-        let capped = unit.roundedToStep(min(unit.scaled(target), unit.cap))
-        if let current = shown, abs(capped - current) < unit.deadband { return }
-        shown = capped
-    }
-
-    private func repaintInNewUnit() {
-        shown = nil
-        updateShown()
-    }
-
-    private func applyShown() {
-        label.stringValue = shown.map { unit.text(forScaled: $0) } ?? ""
-        label.isHidden = shown == nil
-        label.textColor = NSColor.white.withAlphaComponent((shown ?? 0) >= unit.attentionThreshold ? 0.92 : 0.50)
         needsLayout = true
     }
 }
@@ -3805,15 +3592,12 @@ final class IslandHost {
         if let observer { NotificationCenter.default.removeObserver(observer) }
     }
 
-    func update(rows: [IslandRow], enabled: Bool, serviceCPU: Double?, cpuUnit: CPUUnit) {
+    func update(rows: [IslandRow], enabled: Bool) {
         lastRows = rows
         lastEnabled = enabled
-        lastServiceCPU = serviceCPU
-        lastCPUUnit = cpuUnit
         pruneQuestionState(rows: rows)
         for panel in panels {
-            panel.update(rows: rows, enabled: enabled, serviceCPU: serviceCPU, cpuUnit: cpuUnit,
-                         questionState: questionState)
+            panel.update(rows: rows, enabled: enabled, questionState: questionState)
         }
     }
 
@@ -3938,8 +3722,6 @@ final class IslandHost {
     private var panels: [IslandPanel] = []
     private var lastRows: [IslandRow] = []
     private var lastEnabled = false
-    private var lastServiceCPU: Double?
-    private var lastCPUUnit: CPUUnit = .stored
     private var observer: NSObjectProtocol?
 
     private func screensDidChange() {
@@ -3982,8 +3764,7 @@ final class IslandHost {
             return panel
         }
         for panel in panels {
-            panel.update(rows: lastRows, enabled: lastEnabled, serviceCPU: lastServiceCPU,
-                         cpuUnit: lastCPUUnit, questionState: questionState)
+            panel.update(rows: lastRows, enabled: lastEnabled, questionState: questionState)
         }
     }
 }
